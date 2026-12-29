@@ -100,6 +100,8 @@ export interface TurnMetrics {
   usage: TokenUsage
   cacheRatio: number
   toolCalls: ToolCallSummary[]
+  /** Set on turns that came before the last compaction in the session */
+  beforeResume?: boolean
 }
 
 export interface ToolCallSummary {
@@ -211,6 +213,7 @@ export interface HookDecision {
   decision?: 'block' | 'approve'
   reason?: string
   additionalContext?: string
+  hookSpecificOutput?: { hookEventName: 'SessionStart' | 'PreToolUse' | 'PostToolUse'; additionalContext: string }
 }
 
 // Model pricing table

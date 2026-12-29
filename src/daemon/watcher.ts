@@ -1,10 +1,11 @@
 import { watch, type FSWatcher } from 'chokidar'
 import { resolve, basename, sep } from 'node:path'
 import { homedir } from 'node:os'
-import { readdir, stat, open } from 'node:fs/promises'
-import { parseJsonlLine, parseJsonlFile, extractTurns, extractModel, extractSessionContext } from './parser.js'
+import { readdir, stat } from 'node:fs/promises'
+import { readJsonlFrom, extractTurns, extractModel, extractSessionContext } from './parser.js'
 import { hasResumeBoundary } from '../features/resume-detector.js'
 import { SessionStore } from './store.js'
+import { reportReadError } from './recent-transcripts.js'
 import type { SessionRecord } from '../types.js'
 
 export interface WatcherOptions {
@@ -18,12 +19,15 @@ export class SessionWatcher {
   private store: SessionStore
   private projectsDir: string
   private projectPath: string | null
+  private pending = new Map<string, Promise<void>>()
   private pollInterval: number
 
   // Track file offsets for incremental reading
   private fileOffsets = new Map<string, number>()
-  // Cache parsed records per file so we only parse new lines
+  // Cache parsed records per file so we only parse new lines.
+  // Only filled while watching: one-shot scans never read it back.
   private fileRecords = new Map<string, SessionRecord[]>()
+  private retainRecords = false
 
   constructor(store: SessionStore, options: WatcherOptions = {}) {
     this.store = store
@@ -33,6 +37,8 @@ export class SessionWatcher {
   }
 
   async start(): Promise<void> {
+    this.retainRecords = true
+
     // Eagerly scan existing files first so the TUI has data immediately
     await this.scanAll()
 
@@ -54,7 +60,7 @@ export class SessionWatcher {
       if (filePath.endsWith('.jsonl')) this.processFile(filePath)
     })
     this.watcher.on('change', (filePath) => {
-      if (filePath.endsWith('.jsonl')) this.processFileIncremental(filePath)
+      if (filePath.endsWith('.jsonl')) this.queueIncremental(filePath)
     })
   }
 
@@ -74,10 +80,15 @@ export class SessionWatcher {
       ? resolve(this.projectsDir, encodeProjectPath(this.projectPath))
       : this.projectsDir
 
-    try {
-      await this.scanDirectory(dir)
-    } catch {
-      // Directory may not exist yet
+    await this.scanDirectory(dir)
+  }
+
+  /**
+   * Parse only the given transcripts, for callers that must not read the whole history.
+   */
+  async scanFiles(filePaths: string[]): Promise<void> {
+    for (const filePath of filePaths) {
+      await this.processFile(filePath)
     }
   }
 
@@ -86,14 +97,18 @@ export class SessionWatcher {
       const entries = await readdir(dir, { withFileTypes: true })
       for (const entry of entries) {
         const fullPath = resolve(dir, entry.name)
-        if (entry.isDirectory()) {
+        // Projects can be symlinked in. Only the top level follows links, to avoid loops
+        const linked = entry.isSymbolicLink() && dir === this.projectsDir &&
+          (await stat(fullPath).catch(() => null))?.isDirectory()
+        if (entry.isDirectory() || linked) {
           await this.scanDirectory(fullPath)
         } else if (entry.name.endsWith('.jsonl')) {
           await this.processFile(fullPath)
         }
       }
-    } catch {
-      // Ignore errors from missing directories
+    } catch (err) {
+      // A missing directory is fine
+      reportReadError(err, dir)
     }
   }
 
@@ -102,19 +117,29 @@ export class SessionWatcher {
    */
   private async processFile(filePath: string): Promise<void> {
     try {
-      const records = await parseJsonlFile(filePath)
+      // A named pipe here would block the reader forever
+      if (!(await stat(filePath)).isFile()) return
 
-      // Cache records and track file size for incremental reads
-      this.fileRecords.set(filePath, records)
-      try {
-        const fileStat = await stat(filePath)
-        this.fileOffsets.set(filePath, fileStat.size)
-      } catch {}
+      const { records, end } = await readJsonlFrom(filePath, 0)
+
+      // Records are only needed for incremental reads, so keep them only while
+      // watching. A one-shot scan would otherwise hold every transcript in memory.
+      if (this.retainRecords) {
+        this.fileRecords.set(filePath, records)
+        this.fileOffsets.set(filePath, end)
+      }
 
       this.updateStore(filePath, records)
-    } catch {
-      // Ignore corrupt or in-progress files
+    } catch (err) {
+      // Skip this file, but say why
+      reportReadError(err, filePath)
     }
+  }
+
+  /** One read per file at a time, so two changes cannot append the same records. */
+  private queueIncremental(filePath: string): void {
+    const previous = this.pending.get(filePath) ?? Promise.resolve()
+    this.pending.set(filePath, previous.then(() => this.processFileIncremental(filePath)))
   }
 
   /**
@@ -137,31 +162,14 @@ export class SessionWatcher {
         return this.processFile(filePath)
       }
 
-      // Read only the new bytes
-      const fh = await open(filePath, 'r')
-      try {
-        const newBytes = Buffer.alloc(fileStat.size - lastOffset)
-        await fh.read(newBytes, 0, newBytes.length, lastOffset)
+      const { records, end } = await readJsonlFrom(filePath, lastOffset)
 
-        const newContent = newBytes.toString('utf-8')
-        const newLines = newContent.split('\n')
-        const newRecords: SessionRecord[] = []
+      // Append new records to cache
+      const allRecords = [...(this.fileRecords.get(filePath) || []), ...records]
+      this.fileRecords.set(filePath, allRecords)
+      this.fileOffsets.set(filePath, end)
 
-        for (const line of newLines) {
-          const record = parseJsonlLine(line)
-          if (record) newRecords.push(record)
-        }
-
-        // Append new records to cache
-        const existingRecords = this.fileRecords.get(filePath) || []
-        const allRecords = [...existingRecords, ...newRecords]
-        this.fileRecords.set(filePath, allRecords)
-        this.fileOffsets.set(filePath, fileStat.size)
-
-        this.updateStore(filePath, allRecords)
-      } finally {
-        await fh.close()
-      }
+      this.updateStore(filePath, allRecords)
     } catch {
       // Incremental failed — fall back to full parse
       return this.processFile(filePath)

@@ -67,11 +67,12 @@ export async function queueAndSend(
  * Flush the queue — retry all pending items.
  * Called at session start to catch up on failed pushes.
  */
-export async function flushQueue(): Promise<{ sent: number; pending: number }> {
+export async function flushQueue(budgetMs = 5000): Promise<{ sent: number; pending: number }> {
   const queue = readQueue()
   if (queue.length === 0) return { sent: 0, pending: 0 }
 
   let sent = 0
+  const deadline = Date.now() + budgetMs
   const remaining: QueueItem[] = []
 
   for (const item of queue) {
@@ -81,8 +82,15 @@ export async function flushQueue(): Promise<{ sent: number; pending: number }> {
     // Max 5 retry attempts
     if (item.attempts >= 5) continue
 
+    // Out of time: leave the rest for the next session, without using an attempt
+    const left = deadline - Date.now()
+    if (left <= 0) {
+      remaining.push(item)
+      continue
+    }
+
     item.attempts++
-    const success = await trySend(item)
+    const success = await trySend(item, Math.min(left, 10000))
 
     if (success) {
       sent++
@@ -95,13 +103,13 @@ export async function flushQueue(): Promise<{ sent: number; pending: number }> {
   return { sent, pending: remaining.length }
 }
 
-async function trySend(item: QueueItem): Promise<boolean> {
+async function trySend(item: QueueItem, timeoutMs = 10000): Promise<boolean> {
   try {
     const res = await fetch(item.url, {
       method: item.method,
       headers: item.headers,
       body: item.body,
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     return res.ok
   } catch {

@@ -53,13 +53,19 @@ const SECRET_PATTERNS: SecretPattern[] = [
   // Environment variable assignments with likely secrets
   { name: 'env_secret', pattern: /((?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY|AUTH|CREDENTIAL)[_A-Z]*)\s*=\s*['"]?([^'"\s]{8,})['"]?/gi, replacement: '$1=[REDACTED]' },
 
+  // Credentials given on a command line or in a request header
+  { name: 'user_password', pattern: /((?:^|\s)(?:-u|--user)[\s=]+['"]?[^\s:'"]+:)(?!\/)[^\s'"]+/g, replacement: '$1[REDACTED]' },
+  { name: 'password_flag', pattern: /(--(?:password|passwd|token|secret|api-key|apikey)[\s=]+['"]?)(?!\$)[^\s'"]+/gi, replacement: '$1[REDACTED]' },
+  { name: 'client_password', pattern: /(\b(?:mysql\w*|mariadb\w*|sshpass)\b[^\n|;&]*?\s-p\s?['"]?)(?!\$)[^\s'"]{3,}/g, replacement: '$1[REDACTED]' },
+  { name: 'key_header', pattern: /(\b[\w-]*(?:api-?key|-key|-token|-secret):\s*)(?!\[|\$)[^\s'"]{8,}/gi, replacement: '$1[REDACTED]' },
+
   // Private keys (PEM format)
   { name: 'private_key', pattern: /-----BEGIN\s+(RSA\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(RSA\s+)?PRIVATE\s+KEY-----/g, replacement: '[REDACTED_PRIVATE_KEY]' },
   { name: 'certificate', pattern: /-----BEGIN\s+CERTIFICATE-----[\s\S]*?-----END\s+CERTIFICATE-----/g, replacement: '[REDACTED_CERTIFICATE]' },
 
   // Generic long hex/base64 strings that look like secrets (40+ chars)
   // Only match when preceded by key-like context
-  { name: 'generic_secret_value', pattern: /(?:key|token|secret|password|credential|auth)\s*[:=]\s*['"]?([a-zA-Z0-9/+_\-]{40,})['"]?/gi, replacement: '$<prefix>[REDACTED]' },
+  { name: 'generic_secret_value', pattern: /((?:key|token|secret|password|credential|auth)\s*[:=]\s*['"]?)[a-zA-Z0-9/+_\-]{40,}['"]?/gi, replacement: '$1[REDACTED]' },
 ]
 
 // Patterns that look like secrets but are actually safe
@@ -81,10 +87,8 @@ export function scrubSecrets(text: string): { scrubbed: string; redactions: numb
 
   for (const { pattern, replacement } of SECRET_PATTERNS) {
     pattern.lastIndex = 0
-    result = result.replace(pattern, (...args) => {
-      redactions++
-      return replacement
-    })
+    redactions += result.match(pattern)?.length ?? 0
+    result = result.replace(pattern, replacement)
   }
 
   return { scrubbed: result, redactions }

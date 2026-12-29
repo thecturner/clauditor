@@ -1,5 +1,8 @@
+import { isCompactBoundary } from '../features/resume-detector.js'
+import { oneLine } from '../features/safe-text.js'
+import { scrubSecrets } from '../features/secret-scrubber.js'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, open } from 'node:fs/promises'
 import type {
   SessionRecord,
   UserRecord,
@@ -66,6 +69,122 @@ export async function parseJsonlFile(filePath: string): Promise<SessionRecord[]>
 }
 
 /**
+ * Parse everything from byte `offset`, and report how far the records go. A half
+ * written last line is left for the next read.
+ */
+export async function readJsonlFrom(
+  filePath: string,
+  offset: number,
+): Promise<{ records: SessionRecord[]; end: number }> {
+  const handle = await open(filePath, 'r')
+  try {
+    const { size } = await handle.stat()
+    const buffer = Buffer.alloc(Math.max(0, size - offset))
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
+    const data = buffer.subarray(0, bytesRead)
+    const lastLine = data.lastIndexOf('\n') + 1
+    const complete = parseJsonlLine(data.toString('utf-8', lastLine))
+    const used = complete ? data.length : lastLine
+    const records = data
+      .toString('utf-8', 0, used)
+      .split('\n')
+      .map(parseJsonlLine)
+      .filter((record): record is SessionRecord => Boolean(record))
+    return { records, end: offset + used }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Parse only the last `maxBytes` of a transcript, so the cost does not grow with the file.
+ */
+export async function parseJsonlTail(filePath: string, maxBytes: number): Promise<SessionRecord[]> {
+  const handle = await open(filePath, 'r')
+  try {
+    const { size } = await handle.stat()
+    const start = Math.max(0, size - maxBytes)
+    const buffer = Buffer.alloc(size - start)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
+    const lines = buffer.toString('utf-8', 0, bytesRead).split('\n')
+    // Starting mid-file, the first line is almost always cut off
+    if (start > 0) lines.shift()
+    return lines.map(parseJsonlLine).filter((record): record is SessionRecord => Boolean(record))
+  } finally {
+    await handle.close()
+  }
+}
+
+// The current marker and the two older ones
+const BOUNDARY_TEXTS = ['"subtype":"compact_boundary"', '"type":"compact_boundary"', '"type":"summary"']
+// Room for a marker that starts just before `end`
+const BOUNDARY_OVERLAP = 64
+const SEARCH_CHUNK_BYTES = 1024 * 1024
+
+/**
+ * Whether a compaction marker starts before byte `end`. Searches backwards in
+ * small chunks, so memory stays flat however large the file is.
+ */
+export async function hasCompactBoundaryBefore(
+  filePath: string,
+  end: number,
+  chunkBytes = SEARCH_CHUNK_BYTES,
+): Promise<boolean> {
+  const handle = await open(filePath, 'r')
+  try {
+    // Each chunk overlaps the next, so a marker across the join is still found
+    const buffer = Buffer.alloc(chunkBytes + BOUNDARY_OVERLAP)
+    for (let start = end; start > 0; ) {
+      start = Math.max(0, start - chunkBytes)
+      const length = Math.min(buffer.length, end + BOUNDARY_OVERLAP - start)
+      const { bytesRead } = await handle.read(buffer, 0, length, start)
+      const chunk = buffer.subarray(0, bytesRead)
+      // The overlap is read only to complete a marker that starts before `end`
+      const startsBefore = (text: string) => {
+        const at = chunk.indexOf(text)
+        return at !== -1 && start + at < end
+      }
+      if (BOUNDARY_TEXTS.some(startsBefore)) return true
+    }
+    return false
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * A transcript can store one reply as several records, one per content block,
+ * each repeating the reply's usage. Returns false for a repeat.
+ */
+export function isFirstOfReply(seen: Set<string>, record: { message?: unknown }): boolean {
+  const id = (record.message as { id?: unknown } | undefined)?.id
+  if (typeof id !== 'string') return true
+  if (seen.has(id)) return false
+  seen.add(id)
+  return true
+}
+
+/** Join the records of each reply into one, keeping the first one's place. */
+export function mergeReplies(records: AssistantRecord[]): AssistantRecord[] {
+  const byId = new Map<string, AssistantRecord>()
+  const merged: AssistantRecord[] = []
+  for (const record of records) {
+    const id = (record.message as { id?: string } | undefined)?.id
+    const earlier = id ? byId.get(id) : undefined
+    if (!earlier) {
+      const copy = { ...record, message: { ...record.message } }
+      if (id) byId.set(id, copy)
+      merged.push(copy)
+      continue
+    }
+    const blocks = (content: unknown) => (Array.isArray(content) ? content : [])
+    earlier.message.content = [...blocks(earlier.message.content), ...blocks(record.message.content)]
+    earlier.message.usage = record.message.usage ?? earlier.message.usage
+  }
+  return merged
+}
+
+/**
  * Extract turn metrics from a sequence of records.
  * A "turn" is defined as a user message followed by an assistant response.
  */
@@ -73,9 +192,19 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
   const turns: TurnMetrics[] = []
   let turnIndex = 0
 
+  const replies = mergeReplies(records.filter((r): r is AssistantRecord => r.type === 'assistant'))
+  const replyById = new Map(replies.map((r) => [(r.message as { id?: string })?.id, r]))
+  const seenReplies = new Set<string>()
+
   for (const record of records) {
+    if (isCompactBoundary(record)) {
+      for (const turn of turns) turn.beforeResume = true
+      continue
+    }
     if (record.type !== 'assistant') continue
-    const assistant = record as AssistantRecord
+    if (!isFirstOfReply(seenReplies, record as AssistantRecord)) continue
+    const id = ((record as AssistantRecord).message as { id?: string })?.id
+    const assistant = (id && replyById.get(id)) || (record as AssistantRecord)
     if (!assistant.message?.usage) continue
 
     const usage = normalizeUsage(assistant.message.usage)
@@ -86,8 +215,9 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
 
     const cacheRatio = totalInput > 0 ? usage.cache_read_input_tokens / totalInput : 0
 
-    const toolCalls: ToolCallSummary[] = (assistant.message.content || [])
-      .filter((block) => block.type === 'tool_use')
+    const content = Array.isArray(assistant.message.content) ? assistant.message.content : []
+    const toolCalls: ToolCallSummary[] = content
+      .filter((block) => block?.type === 'tool_use')
       .map((block) => ({
         name: block.name || 'unknown',
         inputHash: hashValue(block.input),
@@ -145,27 +275,23 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
     }
   }
 
+  // Identical calls share one output hash: the last one that has a result wins.
+  // Built in one pass, so the cost stays linear in the number of calls.
+  const outputHashes = new Map<string, string>()
+  for (const record of records) {
+    if (record.type !== 'assistant') continue
+    const content = (record as AssistantRecord).message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (block?.type !== 'tool_use' || !block.id) continue
+      const result = toolResultMap.get(block.id)
+      if (result) outputHashes.set(`${block.name}:${hashValue(block.input)}`, hashValue(result))
+    }
+  }
+
   for (const turn of turns) {
     for (const call of turn.toolCalls) {
-      const assistantRecords = records.filter(
-        (r) => r.type === 'assistant'
-      ) as AssistantRecord[]
-
-      for (const ar of assistantRecords) {
-        for (const block of ar.message.content || []) {
-          if (
-            block.type === 'tool_use' &&
-            block.name === call.name &&
-            hashValue(block.input) === call.inputHash &&
-            block.id
-          ) {
-            const result = toolResultMap.get(block.id)
-            if (result) {
-              call.outputHash = hashValue(result)
-            }
-          }
-        }
-      }
+      call.outputHash = outputHashes.get(`${call.name}:${call.inputHash}`) ?? ''
     }
   }
 
@@ -306,8 +432,8 @@ function extractInputLabel(toolName: string, input: unknown): string {
   switch (toolName) {
     case 'Bash': {
       const cmd = typeof obj.command === 'string' ? obj.command : ''
-      // Take first line, truncate to 60 chars
-      return cmd.split('\n')[0].trim().slice(0, 60)
+      // First line only. Scrub before cutting, so a cut cannot hide part of a secret
+      return oneLine(scrubSecrets(cmd.split('\n')[0]).scrubbed, 60)
     }
     case 'Read':
     case 'Edit':

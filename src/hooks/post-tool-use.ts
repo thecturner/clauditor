@@ -15,7 +15,7 @@ import { logActivity } from '../features/activity-log.js'
 import { saveSessionState, extractSessionStateFromTranscript, findTranscriptPathSync as findTranscriptSync } from '../features/session-state.js'
 import { readConfig } from '../config.js'
 import { loadCalibration } from '../features/calibration.js'
-import { readStdin, outputDecision, writeJsonFileAtomic, readJsonFile } from './shared.js'
+import { readStdin, outputDecision, forEvent, writeJsonFileAtomic, readJsonFile } from './shared.js'
 
 /**
  * PostToolUse hook handler.
@@ -53,7 +53,7 @@ export async function handlePostToolUseHook(): Promise<void> {
     return
   }
 
-  outputDecision(decision)
+  outputDecision(forEvent('PostToolUse', decision))
 }
 
 async function processToolResult(input: PostToolUseHookInput): Promise<HookDecision> {
@@ -697,7 +697,7 @@ function checkSessionRotationBlock(sessionId: string, turns: TurnMetrics[]): Hoo
       `BLOCKERS:\n- (unresolved issues, things that need user input)\n\n` +
       `WHAT_SURPRISED_ME:\n- (unexpected behavior, undocumented quirks)\n\n` +
       `GOTCHAS:\n- (file: path/to/file — specific warning about this file)\n\n` +
-      `3. In the new session, tell the user to just say "continue where I left off" — clauditor will inject the saved context automatically.\n` +
+      `3. In the new session, tell the user to type "continue", then paste the line clauditor shows.\n` +
       `4. Include the marker [clauditor-rotation] at the end of your response so clauditor can capture your summary.`,
   }
 }

@@ -66,6 +66,8 @@ export interface ErrorEntry {
   lastErrorMs?: number
   /** Base confidence (0-1). Increases with occurrences and successful fixes. */
   confidence: number
+  /** Working directory it happened in. Missing on older entries. */
+  cwd?: string
 }
 
 // ─── Storage ────────────────────────────────────────────────
@@ -82,8 +84,9 @@ function getErrorsPath(cwd: string): string {
 export function readErrorIndex(cwd: string): ErrorEntry[] {
   try {
     const raw = JSON.parse(readFileSync(getErrorsPath(cwd), 'utf-8'))
+    // Different paths can share a directory name, so drop another project's entries.
     // Backfill confidence for legacy entries
-    return raw.map((e: ErrorEntry) => ({
+    return raw.filter((e: ErrorEntry) => !e.cwd || e.cwd === cwd).map((e: ErrorEntry) => ({
       ...e,
       confidence: e.confidence ?? confidenceFromOccurrences(e.occurrences, !!e.fix),
     }))
@@ -110,14 +113,14 @@ function confidenceFromOccurrences(occurrences: number, hasFix: boolean): number
  * Skips noise errors (typos, transient network issues).
  */
 export function recordError(cwd: string, command: string, error: string): void {
-  const truncatedError = error.slice(0, 200)
+  // Scrub before cutting, so a cut cannot hide part of a secret
+  const truncatedError = scrubSecrets(error).scrubbed.slice(0, 200)
 
   // Noise filtering — don't record transient/typo errors
   if (isNoiseError(truncatedError)) return
 
-  // Scrub secrets from command and error before storing locally
-  const scrubbedCommand = scrubSecrets(command.slice(0, 200)).scrubbed
-  const scrubbedError = scrubSecrets(truncatedError).scrubbed
+  const scrubbedCommand = scrubSecrets(command).scrubbed.slice(0, 200)
+  const scrubbedError = truncatedError
 
   const errors = readErrorIndex(cwd)
   const baseCmd = extractBaseCommand(command)
@@ -144,6 +147,7 @@ export function recordError(cwd: string, command: string, error: string): void {
       lastSeen: today(),
       lastErrorMs: Date.now(),
       confidence: 0.3, // inferred — single occurrence
+      cwd,
     })
   }
 
@@ -169,20 +173,25 @@ function commandBufferPath(cwd: string): string {
 }
 
 function readCommandBuffer(cwd: string): string[] {
-  try { return JSON.parse(readFileSync(commandBufferPath(cwd), 'utf-8')) } catch { return [] }
+  try {
+    const stored = JSON.parse(readFileSync(commandBufferPath(cwd), 'utf-8'))
+    return stored.cwd === cwd ? stored.commands : []
+  } catch {
+    return []
+  }
 }
 
 function writeCommandBuffer(cwd: string, buffer: string[]): void {
   const dir = getKnowledgeDir(cwd)
   mkdirSync(dir, { recursive: true })
-  writeFileSync(commandBufferPath(cwd), JSON.stringify(buffer))
+  writeFileSync(commandBufferPath(cwd), JSON.stringify({ cwd, commands: buffer }))
 }
 
 /** Track a command that ran (call on every Bash before checking if it's a fix). */
 export function trackCommand(cwd: string, command: string): void {
   const buffer = readCommandBuffer(cwd)
   if (buffer.length >= 10) buffer.shift()
-  buffer.push(scrubSecrets(command.slice(0, 200)).scrubbed)
+  buffer.push(scrubSecrets(command).scrubbed.slice(0, 200))
   writeCommandBuffer(cwd, buffer)
 }
 
@@ -225,7 +234,7 @@ export function recordFix(cwd: string, command: string): FixResult | null {
   if (intermediateSteps.length > 0) {
     unfixed.fix = intermediateSteps.join(' && ')
   } else {
-    unfixed.fix = scrubSecrets(command.slice(0, 200)).scrubbed
+    unfixed.fix = scrubSecrets(command).scrubbed.slice(0, 200)
   }
 
   unfixed.confidence = Math.min(1.0, unfixed.confidence + 0.15)
@@ -357,5 +366,13 @@ function today(): string {
 function writeErrors(cwd: string, errors: ErrorEntry[]): void {
   const dir = getKnowledgeDir(cwd)
   mkdirSync(dir, { recursive: true })
-  writeFileSync(getErrorsPath(cwd), JSON.stringify(errors, null, 2))
+  // Keep the entries of other projects that share this directory
+  let others: ErrorEntry[] = []
+  try {
+    const stored: ErrorEntry[] = JSON.parse(readFileSync(getErrorsPath(cwd), 'utf-8'))
+    others = stored.filter((e) => e.cwd && e.cwd !== cwd)
+  } catch {
+    // Nothing stored yet
+  }
+  writeFileSync(getErrorsPath(cwd), JSON.stringify([...others, ...errors], null, 2))
 }

@@ -1,3 +1,4 @@
+import { isFirstOfReply } from '../daemon/parser.js'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve, basename } from 'node:path'
@@ -48,7 +49,7 @@ function getSessionsDir(cwd: string | null): string {
 
 /**
  * Save session state to ~/.clauditor/sessions/<encoded-cwd>/<timestamp>.md
- * Each save creates a new file. SessionStart reads recent files and presents choice if multiple.
+ * Each save creates a new file. Typing "continue" in a new session lists the recent ones.
  */
 export function saveSessionState(data: SessionStateData): void {
   try {
@@ -453,6 +454,7 @@ export function extractSessionStateFromTranscript(
     }
 
     // Scan all records
+    const replies = new Set<string>()
     for (const line of lines) {
       try {
         const r = JSON.parse(line)
@@ -467,7 +469,7 @@ export function extractSessionStateFromTranscript(
         }
 
         // Count turns
-        if (r.type === 'assistant' && r.message?.usage) {
+        if (r.type === 'assistant' && r.message?.usage && isFirstOfReply(replies, r)) {
           const u = r.message.usage
           const total = (u.input_tokens || 0) + (u.output_tokens || 0) +
             (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0)

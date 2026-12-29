@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
+import { scrubSecrets } from '../features/secret-scrubber.js'
 import type { StopHookInput, HookDecision, SessionRecord, AssistantRecord } from '../types.js'
 import { createHash } from 'node:crypto'
 import { logActivity } from '../features/activity-log.js'
+import { mergeReplies } from '../daemon/parser.js'
 import { savePostCompactSummary } from '../features/session-state.js'
 import { readStdin, outputDecision } from './shared.js'
 
@@ -63,8 +66,7 @@ export function analyzeForLoop(input: StopHookInput): HookDecision {
   }
 
   // Get the last N assistant records with tool calls
-  const assistantRecords = records
-    .filter((r): r is AssistantRecord => r.type === 'assistant')
+  const assistantRecords = mergeReplies(records.filter((r): r is AssistantRecord => r.type === 'assistant'))
     .slice(-6)
 
   if (assistantRecords.length < 3) return {}
@@ -237,7 +239,7 @@ async function pushSubagentSignals(input: StopHookInput): Promise<void> {
     if (!hub) return
 
     const { scanSessionSubagents } = await import('../features/subagent-intel.js')
-    const signals = scanSessionSubagents(cwd, input.session_id)
+    const signals = scanSessionSubagents(input.session_id)
     if (signals.length === 0) return
 
     const { queueAndSend } = await import('../hub/push-queue.js')
@@ -252,9 +254,10 @@ async function pushSubagentSignals(input: StopHookInput): Promise<void> {
           session_id: s.sessionId,
           agent_id: s.agentId,
           agent_type: s.agentType,
-          description: s.description,
+          description: scrubSecrets(s.description).scrubbed,
           category: s.category,
-          files_touched: s.filesTouched,
+          // A path outside the project names the machine and other work
+          files_touched: s.filesTouched.filter((f) => !isAbsolute(f)).map((f) => scrubSecrets(f).scrubbed),
           turn_count: s.turnCount,
         })),
       }

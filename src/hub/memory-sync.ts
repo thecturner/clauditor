@@ -61,13 +61,13 @@ export function readAutoMemory(cwd: string): MemoryEntry[] {
         .digest('hex')
         .slice(0, 32)
 
-      // Skip user-type memories (personal preferences, not team-relevant)
+      // User-type memories are sent, but visible to this developer only
       const scope = meta.type === 'user' ? 'developer' : 'team'
 
       entries.push({
         source_file: file,
-        name: meta.name,
-        description: meta.description || '',
+        name: scrubSecrets(meta.name).scrubbed,
+        description: scrubSecrets(meta.description || '').scrubbed,
         memory_type: meta.type,
         content: scrubbed,
         content_hash: contentHash,

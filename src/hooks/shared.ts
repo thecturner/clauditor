@@ -17,6 +17,15 @@ export function readStdin(): Promise<string> {
   })
 }
 
+/** Move context into the field the editor reads for this event. */
+export function forEvent(
+  hookEventName: 'PreToolUse' | 'PostToolUse',
+  { additionalContext, ...rest }: HookDecision,
+): HookDecision {
+  if (!additionalContext) return rest
+  return { ...rest, hookSpecificOutput: { hookEventName, additionalContext } }
+}
+
 /**
  * Write hook decision to stdout.
  */
