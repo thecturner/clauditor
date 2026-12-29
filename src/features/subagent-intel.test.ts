@@ -143,6 +143,15 @@ describe('scanSubagents', () => {
     expect(summary.byAgentType['Explore']).toBe(1)
   })
 
+  it('does not open transcripts when only metadata is wanted', () => {
+    const dir = resolve(PROJECT_DIR, '00000000-0000-0000-0000-000000000001', 'subagents')
+    writeFileSync(resolve(dir, 'agent-a1.jsonl'), JSON.stringify({ type: 'assistant' }))
+    const turns = (metaOnly: boolean) =>
+      scanSubagents(TEST_CWD, { metaOnly }).signals.reduce((sum, s) => sum + s.turnCount, 0)
+    expect(turns(false)).toBe(1)
+    expect(turns(true)).toBe(0)
+  })
+
   it('returns empty for non-existent project', () => {
     const summary = scanSubagents('/tmp/no-such-project-ever-xyz')
     expect(summary.total).toBe(0)

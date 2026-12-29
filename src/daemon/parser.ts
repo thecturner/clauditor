@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, open } from 'node:fs/promises'
 import type {
   SessionRecord,
   UserRecord,
@@ -63,6 +63,25 @@ export async function parseJsonlFile(filePath: string): Promise<SessionRecord[]>
   }
 
   return records
+}
+
+/**
+ * Parse only the last `maxBytes` of a transcript, so the cost does not grow with the file.
+ */
+export async function parseJsonlTail(filePath: string, maxBytes: number): Promise<SessionRecord[]> {
+  const handle = await open(filePath, 'r')
+  try {
+    const { size } = await handle.stat()
+    const start = Math.max(0, size - maxBytes)
+    const buffer = Buffer.alloc(size - start)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
+    const lines = buffer.toString('utf-8', 0, bytesRead).split('\n')
+    // Starting mid-file, the first line is almost always cut off
+    if (start > 0) lines.shift()
+    return lines.map(parseJsonlLine).filter((record): record is SessionRecord => Boolean(record))
+  } finally {
+    await handle.close()
+  }
 }
 
 /**

@@ -1,11 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import { listRecentTranscripts } from './recent-transcripts.js'
+import { listRecentTranscripts, newestPerProject, selectWithinBudget, type Transcript } from './recent-transcripts.js'
 
 const HOUR = 60 * 60 * 1000
-const limits = { maxAgeMs: 24 * HOUR, maxFiles: 10, maxBytes: 1000 }
 
 describe('listRecentTranscripts', () => {
   let dir: string
@@ -17,55 +16,66 @@ describe('listRecentTranscripts', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  async function add(name: string, ageHours: number, bytes = 10) {
+  async function add(name: string, ageHours: number) {
     const path = join(dir, name)
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, 'x'.repeat(bytes))
+    await writeFile(path, 'x')
     const when = new Date(Date.now() - ageHours * HOUR)
     await utimes(path, when, when)
   }
 
-  async function list(overrides: Partial<typeof limits> = {}) {
-    const found = await listRecentTranscripts(dir, { ...limits, ...overrides })
-    return found.map((f) => relative(dir, f.path))
-  }
+  const list = async () => listRecentTranscripts(dir, 24 * HOUR)
 
-  it('returns newest first across projects', async () => {
+  it('returns newest first across projects, tagged with the project', async () => {
     await add('a/old.jsonl', 5)
     await add('b/new.jsonl', 1)
     await add('a/mid.jsonl', 3)
-    expect(await list()).toEqual(['b/new.jsonl', 'a/mid.jsonl', 'a/old.jsonl'])
+    expect((await list()).map((t) => [relative(dir, t.path), t.project])).toEqual([
+      ['b/new.jsonl', 'b'],
+      ['a/mid.jsonl', 'a'],
+      ['a/old.jsonl', 'a'],
+    ])
   })
 
-  it('skips files older than the age limit and non-transcripts', async () => {
+  it('skips old files, non-transcripts and subagents', async () => {
     await add('a/fresh.jsonl', 1)
     await add('a/stale.jsonl', 48)
     await add('a/notes.txt', 1)
-    expect(await list()).toEqual(['a/fresh.jsonl'])
+    await add('a/fresh/subagents/agent-1.jsonl', 1)
+    expect((await list()).map((t) => relative(dir, t.path))).toEqual(['a/fresh.jsonl'])
   })
 
-  it('skips subagent transcripts', async () => {
-    await add('a/main.jsonl', 2)
-    await add('a/main/subagents/agent-1.jsonl', 1)
-    expect(await list()).toEqual(['a/main.jsonl'])
+  it('is silent for a missing directory and reports other errors', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    expect(await listRecentTranscripts(join(dir, 'nope'), HOUR)).toEqual([])
+    expect(stderr).not.toHaveBeenCalled()
+
+    await add('file', 1)
+    expect(await listRecentTranscripts(join(dir, 'file'), HOUR)).toEqual([])
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('cannot read history'))
+    stderr.mockRestore()
+  })
+})
+
+const t = (path: string, size: number, project = 'a'): Transcript => ({ path, project, size, mtimeMs: 0 })
+
+describe('selectWithinBudget', () => {
+  it('stops at the file limit', () => {
+    const picked = selectWithinBudget([t('1', 1), t('2', 1), t('3', 1)], { maxFiles: 2, maxBytes: 100 })
+    expect(picked.map((x) => x.path)).toEqual(['1', '2'])
   })
 
-  it('stops at the file limit', async () => {
-    await add('a/1.jsonl', 1)
-    await add('a/2.jsonl', 2)
-    await add('a/3.jsonl', 3)
-    expect(await list({ maxFiles: 2 })).toEqual(['a/1.jsonl', 'a/2.jsonl'])
+  it('passes over files that do not fit and keeps smaller older ones', () => {
+    const files = [t('huge', 5000), t('first', 600), t('second', 600), t('small', 300)]
+    const picked = selectWithinBudget(files, { maxFiles: 10, maxBytes: 1000 })
+    expect(picked.map((x) => x.path)).toEqual(['first', 'small'])
   })
+})
 
-  it('leaves out files that would exceed the byte budget but keeps smaller older ones', async () => {
-    await add('a/huge.jsonl', 1, 5000)
-    await add('a/first.jsonl', 2, 600)
-    await add('a/second.jsonl', 3, 600)
-    await add('a/small.jsonl', 4, 300)
-    expect(await list()).toEqual(['a/first.jsonl', 'a/small.jsonl'])
-  })
-
-  it('returns nothing for a missing directory', async () => {
-    expect(await listRecentTranscripts(join(dir, 'nope'), limits)).toEqual([])
+describe('newestPerProject', () => {
+  it('limits each project and then the total', () => {
+    const files = [t('a1', 1), t('a2', 1), t('a3', 1), t('b1', 1, 'b'), t('c1', 1, 'c')]
+    const picked = newestPerProject(files, { perProject: 2, total: 3 })
+    expect(picked.map((x) => x.path)).toEqual(['a1', 'a2', 'b1'])
   })
 })

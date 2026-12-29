@@ -38,9 +38,10 @@ export interface SubagentSummary {
 
 /**
  * Scan all subagents for a project directory.
- * Reads only .meta.json files (fast, zero LLM cost).
+ * With `metaOnly`, transcripts are not opened, so `filesTouched` and
+ * `turnCount` are empty.
  */
-export function scanSubagents(cwd: string): SubagentSummary {
+export function scanSubagents(cwd: string, { metaOnly = false } = {}): SubagentSummary {
   const projectDir = findProjectDir(cwd)
   if (!projectDir) return emptySummary()
 
@@ -78,7 +79,9 @@ export function scanSubagents(cwd: string): SubagentSummary {
             // Lightweight file extraction from transcript
             const jsonlFile = metaFile.replace('.meta.json', '.jsonl')
             const jsonlPath = resolve(subagentsDir, jsonlFile)
-            const { files: filesTouched, turnCount } = extractTranscriptMeta(jsonlPath)
+            const { files: filesTouched, turnCount } = metaOnly
+              ? { files: [], turnCount: 0 }
+              : extractTranscriptMeta(jsonlPath)
 
             signals.push({
               sessionId,

@@ -1,8 +1,8 @@
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { HookDecision } from '../types.js'
-import { parseJsonlFile, extractTurns, extractModel } from '../daemon/parser.js'
-import { listRecentTranscripts, type Transcript } from '../daemon/recent-transcripts.js'
+import { parseJsonlTail, extractTurns, extractModel } from '../daemon/parser.js'
+import { listRecentTranscripts, newestPerProject, selectWithinBudget, type Transcript } from '../daemon/recent-transcripts.js'
 import { detectCacheDegradation } from '../features/cache-health.js'
 import { hasResumeBoundary, detectResumeAnomaly } from '../features/resume-detector.js'
 import { logActivity } from '../features/activity-log.js'
@@ -10,9 +10,12 @@ import { readStdin, outputDecision, pruneStaleStateFiles } from './shared.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// The hook runs before every session, so it reads a bounded slice of history
-const SCAN_LIMITS = { maxAgeMs: 7 * DAY_MS, maxFiles: 50, maxBytes: 100 * 1024 * 1024 }
-const HEALTH_CHECK_MAX_FILES = 5
+// The hook runs before every session, so it reads a bounded slice of history:
+// the end of the newest sessions for health, whole recent sessions for workflows
+const WORKFLOW_MAX_AGE_MS = 7 * DAY_MS
+const WORKFLOW_LIMITS = { maxFiles: 50, maxBytes: 100 * 1024 * 1024 }
+const HEALTH_LIMITS = { perProject: 5, total: 20 }
+const HEALTH_TAIL_BYTES = 5 * 1024 * 1024
 
 /**
  * SessionStart hook handler.
@@ -51,7 +54,7 @@ async function buildSessionStartContext(
   try {
     // Find recent sessions for this project
     const projectsDir = resolve(homedir(), '.claude/projects')
-    const transcripts = await listRecentTranscripts(projectsDir, SCAN_LIMITS)
+    const transcripts = await listRecentTranscripts(projectsDir, WORKFLOW_MAX_AGE_MS)
     const recentIssues = await checkRecentSessions(transcripts)
 
     if (recentIssues.length > 0) {
@@ -191,7 +194,13 @@ async function buildSessionStartContext(
 
     const store = new SessionStore()
     const watcher = new SessionWatcher(store, { projectsDir })
-    await watcher.scanFiles(transcripts.map((t) => t.path))
+    const selected = selectWithinBudget(transcripts, WORKFLOW_LIMITS)
+    if (selected.length < transcripts.length) {
+      process.stderr.write(
+        `clauditor: workflow suggestions read ${selected.length} of ${transcripts.length} recent sessions\n`
+      )
+    }
+    await watcher.scanFiles(selected.map((t) => t.path))
 
     const sessions = store.getAll()
     const patterns = detectWorkflowPatterns(sessions)
@@ -201,7 +210,7 @@ async function buildSessionStartContext(
     if (cwd) {
       try {
         const { scanSubagents } = await import('../features/subagent-intel.js')
-        const subagentSummary = scanSubagents(cwd)
+        const subagentSummary = scanSubagents(cwd, { metaOnly: true })
         if (subagentSummary.total > 0) {
           const subagentSuggestions = generateSubagentSkillSuggestions(subagentSummary.signals)
           suggestions.push(...subagentSuggestions)
@@ -235,13 +244,14 @@ async function buildSessionStartContext(
 async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]> {
   const issues: string[] = []
   const oneDayAgo = Date.now() - DAY_MS
-  const recent = transcripts
-    .filter((t) => t.mtimeMs > oneDayAgo)
-    .slice(0, HEALTH_CHECK_MAX_FILES)
+  const recent = newestPerProject(
+    transcripts.filter((t) => t.mtimeMs > oneDayAgo),
+    HEALTH_LIMITS,
+  )
 
   for (const file of recent) {
     try {
-      const records = await parseJsonlFile(file.path)
+      const records = await parseJsonlTail(file.path, HEALTH_TAIL_BYTES)
       const turns = extractTurns(records)
       if (turns.length < 3) continue
 
