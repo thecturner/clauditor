@@ -38,6 +38,11 @@ describe('listRecentTranscripts', () => {
     ])
   })
 
+  it('tags nested files with their top-level project', async () => {
+    await add('a/nested/x.jsonl', 1)
+    expect((await list()).map((t) => t.project)).toEqual(['a'])
+  })
+
   it('skips old files, non-transcripts and subagents', async () => {
     await add('a/fresh.jsonl', 1)
     await add('a/stale.jsonl', 48)
@@ -46,7 +51,7 @@ describe('listRecentTranscripts', () => {
     expect((await list()).map((t) => relative(dir, t.path))).toEqual(['a/fresh.jsonl'])
   })
 
-  it('skips a named pipe, which would block the reader', async () => {
+  it.skipIf(process.platform === 'win32')('skips a named pipe, which would block the reader', async () => {
     await mkdir(join(dir, 'a'), { recursive: true })
     execFileSync('mkfifo', [join(dir, 'a', 'pipe.jsonl')])
     expect(await list()).toEqual([])
@@ -59,7 +64,7 @@ describe('listRecentTranscripts', () => {
 
     await add('file', 1)
     expect(await listRecentTranscripts(join(dir, 'file'), HOUR)).toEqual([])
-    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('cannot read history'))
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('skipped history'))
     stderr.mockRestore()
   })
 })

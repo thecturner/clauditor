@@ -120,11 +120,20 @@ describe('SessionWatcher', () => {
     }
   })
 
-  it.skipIf(process.getuid?.() === 0)('reports a transcript it cannot open', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('reports a directory it cannot list', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    chmodSync(join(projectsDir, 'proj'), 0o000)
+    await new SessionWatcher(new SessionStore(), { projectsDir }).scanAll()
+    chmodSync(join(projectsDir, 'proj'), 0o700)
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`skipped history at ${join(projectsDir, 'proj')}`))
+    stderr.mockRestore()
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('reports a transcript it cannot open', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     chmodSync(filePath, 0o000)
     await new SessionWatcher(new SessionStore(), { projectsDir }).scanFiles([filePath])
-    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('cannot read history'))
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('skipped history'))
     stderr.mockRestore()
   })
 })

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { HookDecision } from '../types.js'
-import { parseJsonlTail, extractTurns, extractModel } from '../daemon/parser.js'
+import { parseJsonlTail, hasCompactBoundaryBefore, extractTurns, extractModel } from '../daemon/parser.js'
 import { listRecentTranscripts, newestPerProject, reportReadError, selectWithinBudget, type Transcript } from '../daemon/recent-transcripts.js'
 import { detectCacheDegradation } from '../features/cache-health.js'
 import { hasResumeBoundary, detectResumeAnomaly } from '../features/resume-detector.js'
@@ -245,10 +245,14 @@ async function buildSessionStartContext(
 async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]> {
   const issues: string[] = []
   const oneDayAgo = Date.now() - DAY_MS
-  const recent = newestPerProject(
-    transcripts.filter((t) => t.mtimeMs > oneDayAgo),
-    HEALTH_LIMITS,
-  )
+  const pastDay = transcripts.filter((t) => t.mtimeMs > oneDayAgo)
+  const recent = newestPerProject(pastDay, HEALTH_LIMITS)
+  if (recent.length < pastDay.length) {
+    process.stderr.write(
+      `clauditor: health checked ${recent.length} of ${pastDay.length} sessions from the past day ` +
+      `(limit ${HEALTH_LIMITS.perProject} per project, ${HEALTH_LIMITS.total} in total)\n`
+    )
+  }
 
   for (const file of recent) {
     try {
@@ -269,18 +273,22 @@ async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]>
         )
       }
 
-      const isResumed = hasResumeBoundary(records)
+      // Judge the turns first. A marker older than the tail is searched for only
+      // when there is something to report.
+      const anomaly = detectResumeAnomaly(turns, true)
+      const isResumed =
+        anomaly.detected &&
+        (hasResumeBoundary(records) ||
+          (file.size > HEALTH_TAIL_BYTES &&
+            (await hasCompactBoundaryBefore(file.path, file.size - HEALTH_TAIL_BYTES))))
       if (isResumed) {
-        const anomaly = detectResumeAnomaly(turns, true)
-        if (anomaly.detected) {
-          issues.push(
-            `A recent resumed session had anomalies (${anomaly.outputTokenSpike ? 'token explosion' : 'cache invalidation'}). ` +
-            `Starting fresh is safer than resuming.`
-          )
-        }
+        issues.push(
+          `A recent resumed session had anomalies (${anomaly.outputTokenSpike ? 'token explosion' : 'cache invalidation'}). ` +
+          `Starting fresh is safer than resuming.`
+        )
       }
     } catch (err) {
-      reportReadError(err)
+      reportReadError(err, file.path)
     }
   }
 

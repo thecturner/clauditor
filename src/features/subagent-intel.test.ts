@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import {
   classifySubagent,
@@ -109,16 +110,19 @@ const ENCODED = TEST_CWD.replace(/[^a-zA-Z0-9]/g, '-')
 let PROJECT_DIR: string
 let home: string
 let previousHome: string | undefined
+const previousProfile = process.env.USERPROFILE
 
 beforeEach(() => {
   previousHome = process.env.HOME
   home = mkdtempSync(resolve(tmpdir(), 'clauditor-subagents-'))
   process.env.HOME = home
+  process.env.USERPROFILE = home // what homedir() reads on Windows
   PROJECT_DIR = resolve(home, '.claude', 'projects', ENCODED)
 })
 
 afterEach(() => {
   process.env.HOME = previousHome
+  process.env.USERPROFILE = previousProfile
   rmSync(home, { recursive: true, force: true })
 })
 
@@ -144,6 +148,21 @@ describe('scanSubagents', () => {
       resolve(sessionDir2, 'agent-a3.meta.json'),
       JSON.stringify({ agentType: 'general-purpose', description: 'Fix test failures' })
     )
+  })
+
+  it('finds a directory whose long name was cut short', () => {
+    const cwd = `/tmp/${'deep'.repeat(60)}`
+    const name = `${cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)}-abc123`
+    const dir = resolve(home, '.claude', 'projects', name, '00000000-0000-0000-0000-000000000003', 'subagents')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(resolve(dir, 'agent-c.meta.json'), JSON.stringify({ description: 'Check logs' }))
+    expect(scanSubagents(cwd).total).toBe(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('skips a named pipe in place of a metadata file', () => {
+    const dir = resolve(PROJECT_DIR, '00000000-0000-0000-0000-000000000001', 'subagents')
+    execFileSync('mkfifo', [resolve(dir, 'agent-pipe.meta.json')])
+    expect(scanSubagents(TEST_CWD).total).toBe(3)
   })
 
   it('uses only the directory of this exact working directory', () => {
@@ -188,13 +207,20 @@ describe('scanSessionSubagents', () => {
   })
 
   it('scans only the specified session', () => {
-    const signals = scanSessionSubagents(TEST_CWD, '00000000-0000-0000-0000-000000000001')
+    const signals = scanSessionSubagents('00000000-0000-0000-0000-000000000001')
     expect(signals.length).toBe(1)
     expect(signals[0].description).toBe('Fix build errors')
   })
 
+  it('finds the session whatever directory it started in', () => {
+    const other = resolve(home, '.claude', 'projects', '-elsewhere', '00000000-0000-0000-0000-0000000000aa', 'subagents')
+    mkdirSync(other, { recursive: true })
+    writeFileSync(resolve(other, 'agent-b.meta.json'), JSON.stringify({ description: 'Check logs' }))
+    expect(scanSessionSubagents('00000000-0000-0000-0000-0000000000aa')).toHaveLength(1)
+  })
+
   it('returns empty for non-existent session', () => {
-    const signals = scanSessionSubagents(TEST_CWD, '99999999-9999-9999-9999-999999999999')
+    const signals = scanSessionSubagents('99999999-9999-9999-9999-999999999999')
     expect(signals.length).toBe(0)
   })
 })

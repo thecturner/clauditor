@@ -18,13 +18,13 @@ export async function listRecentTranscripts(projectsDir: string, maxAgeMs: numbe
   const recent: Transcript[] = []
 
   async function walk(dir: string, project: string): Promise<void> {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(ignoreMissing([]))
+    const entries = await readdir(dir, { withFileTypes: true }).catch(ignoreMissing(dir, []))
     for (const entry of entries) {
       const path = resolve(dir, entry.name)
       if (entry.isDirectory()) {
         if (entry.name !== 'subagents') await walk(path, project || entry.name)
       } else if (entry.name.endsWith('.jsonl')) {
-        const info = await stat(path).catch(ignoreMissing(null))
+        const info = await stat(path).catch(ignoreMissing(path, null))
         // A named pipe with this name would block the reader forever
         if (info?.isFile() && info.mtimeMs > cutoff) {
           recent.push({ path, project, mtimeMs: info.mtimeMs, size: info.size })
@@ -69,14 +69,14 @@ export function newestPerProject(
 }
 
 /** A missing path is normal. Anything else is reported, and the caller carries on. */
-export function reportReadError(err: unknown): void {
+export function reportReadError(err: unknown, path: string): void {
   const { code, message } = err as NodeJS.ErrnoException
-  if (code !== 'ENOENT') process.stderr.write(`clauditor: cannot read history: ${message}\n`)
+  if (code !== 'ENOENT') process.stderr.write(`clauditor: skipped history at ${path}: ${message}\n`)
 }
 
-function ignoreMissing<T>(fallback: T) {
+function ignoreMissing<T>(path: string, fallback: T) {
   return (err: unknown): T => {
-    reportReadError(err)
+    reportReadError(err, path)
     return fallback
   }
 }

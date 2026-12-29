@@ -100,6 +100,8 @@ export interface TurnMetrics {
   usage: TokenUsage
   cacheRatio: number
   toolCalls: ToolCallSummary[]
+  /** Set on turns that came before the last compaction in the session */
+  beforeResume?: boolean
 }
 
 export interface ToolCallSummary {

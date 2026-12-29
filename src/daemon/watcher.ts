@@ -79,11 +79,7 @@ export class SessionWatcher {
       ? resolve(this.projectsDir, encodeProjectPath(this.projectPath))
       : this.projectsDir
 
-    try {
-      await this.scanDirectory(dir)
-    } catch {
-      // Directory may not exist yet
-    }
+    await this.scanDirectory(dir)
   }
 
   /**
@@ -106,8 +102,9 @@ export class SessionWatcher {
           await this.processFile(fullPath)
         }
       }
-    } catch {
-      // Ignore errors from missing directories
+    } catch (err) {
+      // A missing directory is fine
+      reportReadError(err, dir)
     }
   }
 
@@ -128,7 +125,7 @@ export class SessionWatcher {
       this.updateStore(filePath, records)
     } catch (err) {
       // Skip this file, but say why
-      reportReadError(err)
+      reportReadError(err, filePath)
     }
   }
 

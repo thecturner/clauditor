@@ -68,7 +68,7 @@ export function scanSubagents(cwd: string, { metaOnly = false } = {}): SubagentS
         for (const metaFile of metaFiles) {
           try {
             const metaPath = resolve(subagentsDir, metaFile)
-            const meta = JSON.parse(readFileSync(metaPath, 'utf-8'))
+            const meta = readMeta(metaPath)
             const mtime = statSync(metaPath).mtimeMs
 
             if (!meta.description) continue
@@ -112,12 +112,9 @@ export function scanSubagents(cwd: string, { metaOnly = false } = {}): SubagentS
  * Scan subagents for a single session only.
  * Used by the stop hook to push signals for the current session.
  */
-export function scanSessionSubagents(cwd: string, sessionId: string): SubagentSignal[] {
-  const projectDir = findProjectDir(cwd)
-  if (!projectDir) return []
-
-  const subagentsDir = resolve(projectDir, sessionId, 'subagents')
-  if (!existsSync(subagentsDir)) return []
+export function scanSessionSubagents(sessionId: string): SubagentSignal[] {
+  const subagentsDir = findSubagentsDir(sessionId)
+  if (!subagentsDir) return []
 
   const signals: SubagentSignal[] = []
 
@@ -128,7 +125,7 @@ export function scanSessionSubagents(cwd: string, sessionId: string): SubagentSi
     for (const metaFile of metaFiles) {
       try {
         const metaPath = resolve(subagentsDir, metaFile)
-        const meta = JSON.parse(readFileSync(metaPath, 'utf-8'))
+        const meta = readMeta(metaPath)
         const mtime = statSync(metaPath).mtimeMs
 
         if (!meta.description) continue
@@ -216,10 +213,41 @@ export function detectPatterns(signals: SubagentSignal[]): Array<{
 
 // ─── Helpers ────────────────────────────────────────────────
 
+const MAX_DIR_NAME = 200
+
+/** Parse a metadata file. A named pipe here would block the reader forever. */
+function readMeta(metaPath: string) {
+  if (!statSync(metaPath).isFile()) throw new Error('not a regular file')
+  return JSON.parse(readFileSync(metaPath, 'utf-8'))
+}
+
+/**
+ * A session's subagent directory, found by its id. The hook's working directory
+ * can differ from the one the session started in.
+ */
+function findSubagentsDir(sessionId: string): string | null {
+  const projectsDir = resolve(homedir(), '.claude', 'projects')
+  if (!existsSync(projectsDir)) return null
+
+  for (const project of readdirSync(projectsDir)) {
+    const subagentsDir = resolve(projectsDir, project, sessionId, 'subagents')
+    if (existsSync(subagentsDir)) return subagentsDir
+  }
+  return null
+}
+
 /** The directory Claude Code uses for exactly this working directory. */
 function findProjectDir(cwd: string): string | null {
-  const projectDir = resolve(homedir(), '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
-  return existsSync(projectDir) ? projectDir : null
+  const projectsDir = resolve(homedir(), '.claude', 'projects')
+  const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+  const projectDir = resolve(projectsDir, encoded)
+  if (existsSync(projectDir)) return projectDir
+  if (encoded.length <= MAX_DIR_NAME || !existsSync(projectsDir)) return null
+
+  // Very long names are cut short and given a hash suffix
+  const prefix = `${encoded.slice(0, MAX_DIR_NAME)}-`
+  const match = readdirSync(projectsDir).find((name) => name.startsWith(prefix))
+  return match ? resolve(projectsDir, match) : null
 }
 
 function isUUID(s: string): boolean {

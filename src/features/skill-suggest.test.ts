@@ -118,3 +118,13 @@ describe('long sessions', () => {
   })
 })
 
+describe('subagent skill name', () => {
+  it('stays short even for one very long word', () => {
+    const signals = [1, 2, 3].map((i) => ({
+      sessionId: `s${i}`, agentId: `a${i}`, agentType: 'x', category: 'other' as const,
+      description: 'z'.repeat(500), filesTouched: [], turnCount: 0, timestamp: 0,
+    }))
+    expect(generateSubagentSkillSuggestions(signals)[0].name).toHaveLength(40)
+  })
+})
+

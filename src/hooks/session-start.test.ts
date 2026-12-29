@@ -63,12 +63,14 @@ const quiet = () => jsonl(turns([{}, {}, {}]))
 describe('session-start hook', () => {
   let home: string
   let previousHome: string | undefined
+  const previousProfile = process.env.USERPROFILE
   let stderr: ReturnType<typeof vi.spyOn>
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), 'clauditor-hook-'))
     previousHome = process.env.HOME
     process.env.HOME = home
+    process.env.USERPROFILE = home // what homedir() reads on Windows
     cwd = undefined
     vi.clearAllMocks()
     vi.resetModules()
@@ -77,6 +79,7 @@ describe('session-start hook', () => {
   afterEach(async () => {
     stderr.mockRestore()
     process.env.HOME = previousHome
+    process.env.USERPROFILE = previousProfile
     await rm(home, { recursive: true, force: true })
   })
 
@@ -161,24 +164,73 @@ describe('session-start hook', () => {
     expect((await run()).context).toContain('token explosion')
   })
 
+  const boundary = { type: 'system', subtype: 'compact_boundary' }
+  const spike = { output: 200_000 }
+
+  it('warns about a spike after a compaction', async () => {
+    await transcript('p/s', { body: jsonl([boundary, ...turns([{}, {}, {}, spike])]) })
+    expect((await run()).context).toContain('token explosion')
+  })
+
+  it('ignores a spike from before the last compaction', async () => {
+    await transcript('p/s', { body: jsonl([...turns([spike]), boundary, ...turns([{}, {}, {}])]) })
+    expect((await run()).context).toBe('')
+  })
+
+  it('finds a compaction that is older than the part of the file it reads', async () => {
+    const body = jsonl([boundary]) + 'x'.repeat(6 * MB) + '\n' + jsonl(turns([{}, {}, {}, spike]))
+    await transcript('p/s', { body })
+    expect((await run()).context).toContain('token explosion')
+  })
+
+  it('does not call a large session resumed without a compaction', async () => {
+    await transcript('p/s', { body: jsonl(turns([{}, {}, {}, spike])), padBytes: 6 * MB })
+    expect((await run()).context).toBe('')
+  })
+
+  it('says how many sessions the health limits left out', async () => {
+    for (let i = 0; i < 8; i++) await transcript(`p/s${i}`)
+    await run()
+    expect(logged()).toContain('health checked 5 of 8 sessions from the past day')
+  })
+
   it('says so when a large session has too few turns at its end', async () => {
     await transcript('p/s', { body: brokenCache() + 'x'.repeat(6 * MB) + '\n' })
     expect((await run()).context).toBe('')
     expect(logged()).toContain('health not checked')
   })
 
-  it('repeats each kind of warning once', async () => {
+  it('keeps checking past a new session that has barely started', async () => {
+    await transcript('p/new', { body: jsonl(turns([{}])), ageMs: HOUR })
+    await transcript('p/old', { body: brokenCache(), ageMs: 2 * HOUR })
+    expect((await run()).context).toContain('broken cache')
+    expect(logged()).toBe('')
+  })
+
+  it('checks a session with exactly three turns', async () => {
+    await transcript('p/s', { body: jsonl(turns([1000, 2000, 3000].map((created) => ({ created })))) })
+    expect((await run()).context).toContain('broken cache')
+  })
+
+  it('says so when only two turns of a large session fit', async () => {
+    await transcript('p/s', { body: jsonl(turns([{}, {}])), padBytes: 6 * MB })
+    await run()
+    expect(logged()).toContain('health not checked')
+  })
+
+  it('drops identical warnings', async () => {
     await transcript('p/a', { body: brokenCache() })
     await transcript('p/b', { body: brokenCache() })
     expect((await run()).context.match(/broken cache/g)).toHaveLength(1)
   })
 
-  it.skipIf(process.getuid?.() === 0)('carries on past a transcript it cannot open, and reports it', async () => {
-    const locked = await transcript('p/locked', { ageMs: HOUR })
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('carries on past a transcript it cannot open, and reports it', async () => {
+    // Too large for the suggestion scan, so only the health check opens it
+    const locked = await transcript('p/locked', { padBytes: 150 * MB, ageMs: HOUR })
     await chmod(locked, 0o000)
     await transcript('p/s', { body: brokenCache(), ageMs: 2 * HOUR })
     expect((await run()).context).toContain('broken cache')
-    expect(logged()).toContain('cannot read history')
+    expect(logged()).toContain(`skipped history at ${locked}`)
   })
 
   it('suggests a skill for a workflow repeated across sessions', async () => {
@@ -197,6 +249,9 @@ describe('session-start hook', () => {
     }
     const { context } = await run()
     expect(context).toContain(`"do the thing ${'very '.repeat(100)}`.slice(0, 101) + '"')
+    // Every copy of the description is the cut one
+    expect(context).not.toContain('do the thing\n')
+    expect(context).not.toContain('very '.repeat(20))
   })
 
   it('reads subagent descriptions only, not their transcripts', async () => {

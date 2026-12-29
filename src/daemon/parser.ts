@@ -1,3 +1,4 @@
+import { isCompactBoundary } from '../features/resume-detector.js'
 import { createHash } from 'node:crypto'
 import { readFile, open } from 'node:fs/promises'
 import type {
@@ -112,6 +113,33 @@ export async function parseJsonlTail(filePath: string, maxBytes: number): Promis
   }
 }
 
+const BOUNDARY_TEXT = '"subtype":"compact_boundary"'
+const SEARCH_CHUNK_BYTES = 1024 * 1024
+
+/**
+ * Whether a compaction marker starts before byte `end`. Searches backwards in
+ * small chunks, so memory stays flat however large the file is.
+ */
+export async function hasCompactBoundaryBefore(
+  filePath: string,
+  end: number,
+  chunkBytes = SEARCH_CHUNK_BYTES,
+): Promise<boolean> {
+  const handle = await open(filePath, 'r')
+  try {
+    // Each chunk overlaps the next, so a marker across the join is still found
+    const buffer = Buffer.alloc(chunkBytes + BOUNDARY_TEXT.length)
+    for (let start = end; start > 0; ) {
+      start = Math.max(0, start - chunkBytes)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
+      if (buffer.subarray(0, bytesRead).includes(BOUNDARY_TEXT)) return true
+    }
+    return false
+  } finally {
+    await handle.close()
+  }
+}
+
 /**
  * Extract turn metrics from a sequence of records.
  * A "turn" is defined as a user message followed by an assistant response.
@@ -121,6 +149,10 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
   let turnIndex = 0
 
   for (const record of records) {
+    if (isCompactBoundary(record)) {
+      for (const turn of turns) turn.beforeResume = true
+      continue
+    }
     if (record.type !== 'assistant') continue
     const assistant = record as AssistantRecord
     if (!assistant.message?.usage) continue

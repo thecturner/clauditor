@@ -31,6 +31,8 @@ const MAX_SEQUENCE_LENGTH = 8
 // Subsequences multiply memory per step, so only the latest steps of a session count
 const MAX_STEPS_PER_SESSION = 2000
 const MAX_DESCRIPTION_LENGTH = 100
+const MAX_NAME_LENGTH = 40
+const MAX_PATTERNS = 5
 
 /**
  * Detect repeating tool call workflows across sessions.
@@ -105,7 +107,7 @@ export function detectWorkflowPatterns(sessions: SessionState[]): WorkflowPatter
   })
 
   // Deduplicate: remove patterns that are subsequences of longer patterns
-  return deduplicatePatterns(patterns).slice(0, 5)
+  return deduplicatePatterns(patterns)
 }
 
 /**
@@ -149,7 +151,7 @@ export function formatSkillSuggestions(suggestions: SkillSuggestion[]): string {
     for (const step of s.pattern.steps) {
       lines.push(`     ${step.tool}: ${step.input}`)
     }
-    lines.push(`     → Run \`clauditor install\` to enable, then Claude will suggest creating this skill`)
+    lines.push(`     → Run \`clauditor install\` to enable. Claude offers skills found in recent sessions`)
     lines.push('')
   }
 
@@ -224,6 +226,8 @@ function deduplicatePatterns(patterns: WorkflowPattern[]): WorkflowPattern[] {
     )
     if (!isSubsequence) {
       result.push(pattern)
+      // Nothing later can displace a kept pattern, so stop once enough are kept
+      if (result.length === MAX_PATTERNS) break
     }
   }
 
@@ -254,9 +258,10 @@ export function generateSubagentSkillSuggestions(
       .split(/\s+/)
       .slice(0, 3)
       .join('-')
-      .toLowerCase() || 'workflow'
+      .toLowerCase()
+      .slice(0, MAX_NAME_LENGTH) || 'workflow'
 
-    // Descriptions come from transcripts: keep them short and on one line
+    // Descriptions are free text from subagent metadata: keep them short and on one line
     const description = pattern.descriptions[0].replace(/\s+/g, ' ').slice(0, MAX_DESCRIPTION_LENGTH)
 
     const prompt =

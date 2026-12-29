@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { extractTurns, parseJsonlTail } from './parser.js'
+import { extractTurns, hasCompactBoundaryBefore, parseJsonlTail } from './parser.js'
 import type { SessionRecord } from '../types.js'
 
 const line = (uuid: string) => JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: 'x' } })
@@ -101,5 +101,34 @@ describe('extractTurns output hashes', () => {
     const started = Date.now()
     expect(extractTurns(calls(10_000))).toHaveLength(10_000)
     expect(Date.now() - started).toBeLessThan(5000)
+  })
+})
+
+describe('compaction markers', () => {
+  let dir: string
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'clauditor-marker-'))
+  })
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const marker = '{"type":"system","subtype":"compact_boundary"}\n'
+
+  it('finds a marker that straddles two chunks, and only before the given byte', async () => {
+    const path = join(dir, 's.jsonl')
+    const text = 'x'.repeat(100) + '\n' + marker + 'y'.repeat(100)
+    await writeFile(path, text)
+    for (let chunk = 1; chunk <= 70; chunk += 3) {
+      expect(await hasCompactBoundaryBefore(path, text.length, chunk)).toBe(true)
+    }
+    expect(await hasCompactBoundaryBefore(path, 100, 16)).toBe(false)
+  })
+
+  it('marks the turns that came before the last compaction', () => {
+    const reply = { type: 'assistant', message: { content: [], usage: { output_tokens: 1 } } }
+    const records = [reply, { type: 'system', subtype: 'compact_boundary' }, reply]
+    const marked = extractTurns(records as unknown as SessionRecord[]).map((t) => Boolean(t.beforeResume))
+    expect(marked).toEqual([true, false])
   })
 })

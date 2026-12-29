@@ -128,7 +128,7 @@ Fires after compaction. Merges Claude's own LLM-generated summary with mechanica
 
 When you start a new session, clauditor reads saved handoff files for this project and injects them into Claude's context. If multiple sessions exist (last 24h), Claude presents the choice.
 
-The hook reads only a limited slice of your transcripts. Health warnings come from the last 5 MB of the newest sessions of the past day (5 per project, 20 in total). Anything earlier in a very large session is not seen, and a resume marker that sits earlier also switches off the check for later token spikes. Skill suggestions come from whole sessions of the past 7 days, up to 50 sessions and 100 MB, without subagent transcripts, and from the latest 2,000 Bash commands of each. Suggestions based on subagent descriptions use every past session started in the same directory. `clauditor suggest-skill` still scans everything.
+The hook reads only a limited slice of your transcripts. Health warnings come from the last 5 MB of the newest sessions of the past day (5 per project, 20 in total). Token and cache figures earlier in a very large session are not seen. Skill suggestions come from whole sessions of the past 7 days, up to 50 sessions and 100 MB, without subagent transcripts, and from the latest 2,000 Bash commands of each. Suggestions based on subagent descriptions use every past session started in the same directory. `clauditor suggest-skill` still reads every transcript, with the same 2,000 command limit.
 
 ### `PreToolUse` — prevents known errors
 
