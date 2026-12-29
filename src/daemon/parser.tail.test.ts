@@ -92,6 +92,9 @@ describe('extractTurns output hashes', () => {
       { type: 'assistant', message: { content: {} } },
     ]
     expect(extractTurns(records as unknown as SessionRecord[])).toEqual([])
+
+    const billed = [[null], {}].map((content) => ({ type: 'assistant', message: { content, usage } }))
+    expect(extractTurns(billed as unknown as SessionRecord[]).map((t) => t.toolCalls)).toEqual([[], []])
   })
 
   it('handles a long agent session quickly', () => {

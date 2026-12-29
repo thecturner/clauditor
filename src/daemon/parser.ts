@@ -105,8 +105,9 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
 
     const cacheRatio = totalInput > 0 ? usage.cache_read_input_tokens / totalInput : 0
 
-    const toolCalls: ToolCallSummary[] = (assistant.message.content || [])
-      .filter((block) => block.type === 'tool_use')
+    const content = Array.isArray(assistant.message.content) ? assistant.message.content : []
+    const toolCalls: ToolCallSummary[] = content
+      .filter((block) => block?.type === 'tool_use')
       .map((block) => ({
         name: block.name || 'unknown',
         inputHash: hashValue(block.input),
