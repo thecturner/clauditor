@@ -237,7 +237,7 @@ function findSubagentsDir(sessionId: string): string | null {
 }
 
 /** The directory Claude Code uses for exactly this working directory. */
-function findProjectDir(cwd: string): string | null {
+export function findProjectDir(cwd: string): string | null {
   const projectsDir = resolve(homedir(), '.claude', 'projects')
   const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-')
   const projectDir = resolve(projectsDir, encoded)

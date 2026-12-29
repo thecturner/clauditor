@@ -5,9 +5,10 @@ import { join } from 'node:path'
 
 const output = vi.fn()
 let cwd: string | undefined
+let source: string | undefined
 vi.mock('./shared.js', async (original) => ({
   ...(await original<typeof import('./shared.js')>()),
-  readStdin: async () => JSON.stringify({ session_id: 't', cwd }),
+  readStdin: async () => JSON.stringify({ session_id: 't', cwd, source }),
   outputDecision: (decision: unknown) => output(decision),
 }))
 
@@ -72,6 +73,7 @@ describe('session-start hook', () => {
     process.env.HOME = home
     process.env.USERPROFILE = home // what homedir() reads on Windows
     cwd = undefined
+    source = undefined
     vi.clearAllMocks()
     vi.resetModules()
     stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
@@ -79,7 +81,8 @@ describe('session-start hook', () => {
   afterEach(async () => {
     stderr.mockRestore()
     process.env.HOME = previousHome
-    process.env.USERPROFILE = previousProfile
+    if (previousProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = previousProfile
     await rm(home, { recursive: true, force: true })
   })
 
@@ -146,7 +149,8 @@ describe('session-start hook', () => {
   })
 
   it('warns about a session too large for suggestions, and says it was left out', async () => {
-    await transcript('p/s', { body: brokenCache(), padBytes: 150 * MB })
+    cwd = '/work/repo'
+    await transcript('-work-repo/s', { body: brokenCache(), padBytes: 150 * MB })
     const { context, scanned } = await run()
     expect(context).toContain('broken cache')
     expect(scanned).toEqual([])
@@ -154,14 +158,17 @@ describe('session-start hook', () => {
   })
 
   it('keeps the whole sessions it parses within 100 MB', async () => {
-    const newer = await transcript('p/newer', { padBytes: 60 * MB, ageMs: HOUR })
-    await transcript('p/older', { padBytes: 60 * MB, ageMs: 2 * HOUR })
+    cwd = '/work/repo'
+    const newer = await transcript('-work-repo/newer', { padBytes: 60 * MB, ageMs: HOUR })
+    await transcript('-work-repo/older', { padBytes: 60 * MB, ageMs: 2 * HOUR })
     expect((await run()).scanned).toEqual([newer])
   })
 
   it('parses at most 50 whole sessions, and health checks 5 per project and 20 in all', async () => {
-    for (let project = 0; project < 5; project++) {
-      for (let i = 0; i < 12; i++) await transcript(`p${project}/s${i}`)
+    cwd = '/work/repo'
+    for (let i = 0; i < 60; i++) await transcript(`-work-repo/s${i}`)
+    for (let project = 0; project < 4; project++) {
+      for (let i = 0; i < 6; i++) await transcript(`p${project}/s${i}`)
     }
     expect((await run()).scanned).toHaveLength(50)
     expect(reads.tail).toHaveBeenCalledTimes(20)
@@ -174,9 +181,10 @@ describe('session-start hook', () => {
   })
 
   it('looks back a day for health and a week for suggestions', async () => {
-    await transcript('p/two-days', { body: brokenCache(), ageMs: 2 * DAY })
-    const recent = await transcript('p/six-days', { ageMs: 6 * DAY })
-    await transcript('p/eight-days', { ageMs: 8 * DAY })
+    cwd = '/work/repo'
+    await transcript('-work-repo/two-days', { body: brokenCache(), ageMs: 2 * DAY })
+    const recent = await transcript('-work-repo/six-days', { ageMs: 6 * DAY })
+    await transcript('-work-repo/eight-days', { ageMs: 8 * DAY })
     const { context, scanned } = await run()
     expect(context).toBe('')
     expect(scanned.sort()).toEqual([join(recent, '..', 'two-days.jsonl'), recent].sort())
@@ -259,8 +267,54 @@ describe('session-start hook', () => {
 
   it('suggests a skill for a workflow repeated across sessions', async () => {
     const body = jsonl(turns([{}, {}, {}], ['make lint', 'make test', 'make ship']))
-    for (const project of ['one', 'two', 'three']) await transcript(`${project}/s`, { body })
+    cwd = '/work/repo'
+    for (const name of ['one', 'two', 'three']) await transcript(`-work-repo/${name}`, { body })
     expect((await run()).context).toContain('skill suggestion')
+  })
+
+  const repeated = () => jsonl(turns([{}, {}, {}], ['make lint', 'make test', 'make ship']))
+
+  it('never suggests commands from another project', async () => {
+    cwd = '/work/repo'
+    for (const name of ['one', 'two', 'three']) await transcript(`-work-other/${name}`, { body: repeated() })
+    await transcript('-work-repo/s')
+    expect((await run()).context).toBe('')
+  })
+
+  it('redacts a secret typed into a repeated command', async () => {
+    cwd = '/work/repo'
+    const fake = 'not-a-real-password'
+    const body = jsonl(turns([{}, {}, {}], [`curl -u me:${fake} x`, 'make test', 'make ship']))
+    for (const name of ['one', 'two', 'three']) await transcript(`-work-repo/${name}`, { body })
+    const { context } = await run()
+    expect(context).toContain('me:[REDACTED]')
+    expect(context).not.toContain(fake)
+  })
+
+  it.each(['resume', 'clear', 'compact'])('does not offer a skill on %s', async (value) => {
+    cwd = '/work/repo'
+    source = value
+    for (const name of ['one', 'two', 'three']) await transcript(`-work-repo/${name}`, { body: repeated() })
+    expect((await run()).context).toBe('')
+  })
+
+  it('offers a skill only once', async () => {
+    cwd = '/work/repo'
+    for (const name of ['one', 'two', 'three']) await transcript(`-work-repo/${name}`, { body: repeated() })
+    expect((await run()).context).toContain('skill suggestion')
+    output.mockClear()
+    vi.resetModules()
+    expect((await run()).context).toBe('')
+  })
+
+  it('leaves out the session that is starting', async () => {
+    await transcript('p/t', { body: brokenCache() })
+    expect((await run()).context).toBe('')
+  })
+
+  it('names the project a warning came from', async () => {
+    await transcript('-work-other/s', { body: brokenCache() })
+    expect((await run()).context).toContain('Seen in: -work-other.')
   })
 
   it('cuts a subagent description to one short line', async () => {
@@ -280,6 +334,7 @@ describe('session-start hook', () => {
 
   it('reads subagent descriptions only, not their transcripts', async () => {
     cwd = '/work/repo'
+    await transcript('-work-repo/s')
     await run()
     expect(reads.subagents).toHaveBeenCalledWith('/work/repo', { metaOnly: true })
   })

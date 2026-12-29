@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
+import { scrubSecrets } from '../features/secret-scrubber.js'
 import type { StopHookInput, HookDecision, SessionRecord, AssistantRecord } from '../types.js'
 import { createHash } from 'node:crypto'
 import { logActivity } from '../features/activity-log.js'
@@ -252,9 +254,10 @@ async function pushSubagentSignals(input: StopHookInput): Promise<void> {
           session_id: s.sessionId,
           agent_id: s.agentId,
           agent_type: s.agentType,
-          description: s.description,
+          description: scrubSecrets(s.description).scrubbed,
           category: s.category,
-          files_touched: s.filesTouched,
+          // A path outside the project names the machine and other work
+          files_touched: s.filesTouched.filter((f) => !isAbsolute(f)).map((f) => scrubSecrets(f).scrubbed),
           turn_count: s.turnCount,
         })),
       }

@@ -1,4 +1,6 @@
 import { isCompactBoundary } from '../features/resume-detector.js'
+import { oneLine } from '../features/safe-text.js'
+import { scrubSecrets } from '../features/secret-scrubber.js'
 import { createHash } from 'node:crypto'
 import { readFile, open } from 'node:fs/promises'
 import type {
@@ -382,8 +384,8 @@ function extractInputLabel(toolName: string, input: unknown): string {
   switch (toolName) {
     case 'Bash': {
       const cmd = typeof obj.command === 'string' ? obj.command : ''
-      // Take first line, truncate to 60 chars
-      return cmd.split('\n')[0].trim().slice(0, 60)
+      // First line only. Scrub before cutting, so a cut cannot hide part of a secret
+      return oneLine(scrubSecrets(cmd.split('\n')[0]).scrubbed, 60)
     }
     case 'Read':
     case 'Edit':

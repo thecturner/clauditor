@@ -1,5 +1,7 @@
 import type { SessionState, TurnMetrics, ToolCallSummary } from '../types.js'
 import { detectPatterns, type SubagentSignal } from './subagent-intel.js'
+import { quotable } from './safe-text.js'
+import { scrubSecrets } from './secret-scrubber.js'
 
 export interface WorkflowPattern {
   /** Normalized sequence of tool calls */
@@ -33,6 +35,7 @@ const MAX_STEPS_PER_SESSION = 2000
 const MAX_DESCRIPTION_LENGTH = 100
 const MAX_NAME_LENGTH = 40
 const MAX_PATTERNS = 5
+const SEPARATOR = ' → '
 
 /**
  * Detect repeating tool call workflows across sessions.
@@ -65,36 +68,34 @@ export function detectWorkflowPatterns(sessions: SessionState[]): WorkflowPatter
   }
 
   // Count how many sessions each subsequence appears in
-  const patternCounts = new Map<string, { steps: WorkflowStep[]; sessions: Set<string> }>()
+  const patternCounts = new Map<string, { files: Set<string>; labels: Set<string> }>()
 
   for (const [filePath, { sequences, label }] of sessionSequences) {
     // Deduplicate within a session — only count each pattern once per session
     const seenInSession = new Set<string>()
 
     for (const seq of sequences) {
-      const fingerprint = seq.join(' → ')
+      const fingerprint = seq.join(SEPARATOR)
       if (seenInSession.has(fingerprint)) continue
       seenInSession.add(fingerprint)
 
-      if (!patternCounts.has(fingerprint)) {
-        patternCounts.set(fingerprint, {
-          steps: seq.map(parseStep),
-          sessions: new Set(),
-        })
-      }
-      patternCounts.get(fingerprint)!.sessions.add(label)
+      let seen = patternCounts.get(fingerprint)
+      if (!seen) patternCounts.set(fingerprint, (seen = { files: new Set(), labels: new Set() }))
+      seen.files.add(filePath)
+      seen.labels.add(label)
     }
   }
 
   // Filter to patterns seen in MIN_SESSIONS+ sessions
   const patterns: WorkflowPattern[] = []
 
-  for (const [fingerprint, { steps, sessions }] of patternCounts) {
-    if (sessions.size >= MIN_SESSIONS) {
+  for (const [fingerprint, { files, labels }] of patternCounts) {
+    if (files.size >= MIN_SESSIONS) {
       patterns.push({
-        steps,
-        sessionCount: sessions.size,
-        seenIn: Array.from(sessions).slice(0, 5),
+        // Built only for patterns that qualify, to keep memory down
+        steps: fingerprint.split(SEPARATOR).map(parseStep),
+        sessionCount: files.size,
+        seenIn: Array.from(labels).slice(0, 5),
         fingerprint,
       })
     }
@@ -259,10 +260,11 @@ export function generateSubagentSkillSuggestions(
       .slice(0, 3)
       .join('-')
       .toLowerCase()
-      .slice(0, MAX_NAME_LENGTH) || 'workflow'
+      .slice(0, MAX_NAME_LENGTH)
+      .replace(/-+$/, '') || 'workflow'
 
-    // Descriptions are free text from subagent metadata: keep them short and on one line
-    const description = pattern.descriptions[0].replace(/\s+/g, ' ').slice(0, MAX_DESCRIPTION_LENGTH)
+    // Descriptions are free text from subagent metadata
+    const description = quotable(scrubSecrets(pattern.descriptions[0]).scrubbed, MAX_DESCRIPTION_LENGTH)
 
     const prompt =
       `[clauditor — skill suggestion from agent patterns]: Claude spawned agents for "${description}" ` +
@@ -276,7 +278,7 @@ export function generateSubagentSkillSuggestions(
       pattern: {
         steps: [{ tool: 'Agent', input: description }],
         sessionCount: pattern.count,
-        seenIn: pattern.descriptions.slice(0, 5),
+        seenIn: [description],
         fingerprint: `subagent:${pattern.pattern}`,
       },
       prompt,
