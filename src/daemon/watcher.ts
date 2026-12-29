@@ -85,6 +85,15 @@ export class SessionWatcher {
     }
   }
 
+  /**
+   * Parse only the given transcripts, for callers that must not read the whole history.
+   */
+  async scanFiles(filePaths: string[]): Promise<void> {
+    for (const filePath of filePaths) {
+      await this.processFile(filePath)
+    }
+  }
+
   private async scanDirectory(dir: string): Promise<void> {
     try {
       const entries = await readdir(dir, { withFileTypes: true })
