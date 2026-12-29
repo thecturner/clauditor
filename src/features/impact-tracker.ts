@@ -269,7 +269,9 @@ async function formatKnowledgeStats(): Promise<string[]> {
     const { scanSubagents, detectPatterns } = await import('./subagent-intel.js')
     const summary = scanSubagents(cwd)
 
-    if (summary.total > 0) {
+    if (summary.total === 0) {
+      lines.push('  Subagents:            none recorded for sessions started in this directory')
+    } else {
       if (lines.length === 0) {
         lines.push('  KNOWLEDGE (local)')
         lines.push('  ─────────────────')

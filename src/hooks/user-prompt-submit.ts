@@ -1,3 +1,4 @@
+import { isFirstOfReply } from '../daemon/parser.js'
 import { readFileSync } from 'node:fs'
 import { saveSessionState as saveSState, extractSessionStateFromTranscript, readRecentHandoffs, extractHandoffDescription } from '../features/session-state.js'
 import { readConfig } from '../config.js'
@@ -142,7 +143,7 @@ export async function handleUserPromptSubmitHook(): Promise<void> {
         `  Branch: ${analysis.branch || 'unknown'}\n` +
         `  Files: ${filesList}\n` +
         `  Turns: ${analysis.turns}\n\n` +
-        `Start fresh: run \`claude\` — clauditor will inject your previous session context.\n` +
+        `Start fresh: run \`claude\`, type \`continue\`, then paste the line clauditor shows.\n` +
         `Or press Enter to continue in this session (not recommended).`,
     }))
   } catch {
@@ -165,6 +166,7 @@ function analyzeSession(transcriptPath: string): SessionAnalysis | null {
     const lines = content.split('\n')
 
     const turnTokens: number[] = []
+    const replies = new Set<string>()
     const filesModified = new Set<string>()
     let cwd: string | null = null
     let branch: string | null = null
@@ -182,7 +184,7 @@ function analyzeSession(transcriptPath: string): SessionAnalysis | null {
     for (const line of lines) {
       try {
         const r = JSON.parse(line)
-        if (r.type === 'assistant' && r.message?.usage) {
+        if (r.type === 'assistant' && r.message?.usage && isFirstOfReply(replies, r)) {
           const u = r.message.usage
           const total = (u.input_tokens || 0) + (u.output_tokens || 0) +
             (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0)

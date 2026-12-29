@@ -8,7 +8,7 @@ import { readStdin, outputDecision, findTranscriptPathSync } from './shared.js'
  * This is the PERFECT moment to save session state:
  * - Compaction is about to erase older context
  * - We save to ~/.clauditor/last-session.md (not CLAUDE.md)
- * - The SessionStart hook injects this into the next session
+ * - Typing "continue" in the next session offers it
  */
 export async function handlePreCompactHook(): Promise<void> {
   const input = await readStdin()

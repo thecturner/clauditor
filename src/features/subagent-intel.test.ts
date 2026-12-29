@@ -150,13 +150,26 @@ describe('scanSubagents', () => {
     )
   })
 
-  it('finds a directory whose long name was cut short', () => {
+  it('tells apart long directory names that share their first 200 characters', () => {
     const cwd = `/tmp/${'deep'.repeat(60)}`
-    const name = `${cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)}-abc123`
-    const dir = resolve(home, '.claude', 'projects', name, '00000000-0000-0000-0000-000000000003', 'subagents')
+    const prefix = cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)
+    const project = (suffix: string, startedIn: string, description: string) => {
+      const root = resolve(home, '.claude', 'projects', `${prefix}-${suffix}`)
+      const dir = resolve(root, '00000000-0000-0000-0000-000000000003', 'subagents')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(resolve(root, 's.jsonl'), JSON.stringify({ type: 'user', cwd: startedIn }) + '\n')
+      writeFileSync(resolve(dir, 'agent-c.meta.json'), JSON.stringify({ description }))
+    }
+    project('aaa', `${cwd}-sibling`, 'the sibling')
+    project('zzz', cwd, 'ours')
+    expect(scanSubagents(cwd).signals.map((s) => s.description)).toEqual(['ours'])
+  })
+
+  it('encodes every character that is not a letter or a number', () => {
+    const dir = resolve(home, '.claude', 'projects', '-w-a-b-c-d', '00000000-0000-0000-0000-000000000004', 'subagents')
     mkdirSync(dir, { recursive: true })
-    writeFileSync(resolve(dir, 'agent-c.meta.json'), JSON.stringify({ description: 'Check logs' }))
-    expect(scanSubagents(cwd).total).toBe(1)
+    writeFileSync(resolve(dir, 'agent-d.meta.json'), JSON.stringify({ description: 'Check logs' }))
+    expect(scanSubagents('/w/a.b_c d').total).toBe(1)
   })
 
   it.skipIf(process.platform === 'win32')('skips a named pipe in place of a metadata file', () => {
@@ -213,7 +226,7 @@ describe('scanSessionSubagents', () => {
   })
 
   it('finds the session whatever directory it started in', () => {
-    const other = resolve(home, '.claude', 'projects', '-elsewhere', '00000000-0000-0000-0000-0000000000aa', 'subagents')
+    const other = resolve(home, '.claude', 'projects', '-zzz-elsewhere', '00000000-0000-0000-0000-0000000000aa', 'subagents')
     mkdirSync(other, { recursive: true })
     writeFileSync(resolve(other, 'agent-b.meta.json'), JSON.stringify({ description: 'Check logs' }))
     expect(scanSessionSubagents('00000000-0000-0000-0000-0000000000aa')).toHaveLength(1)

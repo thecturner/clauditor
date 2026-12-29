@@ -115,7 +115,10 @@ export async function parseJsonlTail(filePath: string, maxBytes: number): Promis
   }
 }
 
-const BOUNDARY_TEXT = '"subtype":"compact_boundary"'
+// The current marker and the two older ones
+const BOUNDARY_TEXTS = ['"subtype":"compact_boundary"', '"type":"compact_boundary"', '"type":"summary"']
+// Room for a marker that starts just before `end`
+const BOUNDARY_OVERLAP = 64
 const SEARCH_CHUNK_BYTES = 1024 * 1024
 
 /**
@@ -130,16 +133,55 @@ export async function hasCompactBoundaryBefore(
   const handle = await open(filePath, 'r')
   try {
     // Each chunk overlaps the next, so a marker across the join is still found
-    const buffer = Buffer.alloc(chunkBytes + BOUNDARY_TEXT.length)
+    const buffer = Buffer.alloc(chunkBytes + BOUNDARY_OVERLAP)
     for (let start = end; start > 0; ) {
       start = Math.max(0, start - chunkBytes)
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
-      if (buffer.subarray(0, bytesRead).includes(BOUNDARY_TEXT)) return true
+      const length = Math.min(buffer.length, end + BOUNDARY_OVERLAP - start)
+      const { bytesRead } = await handle.read(buffer, 0, length, start)
+      const chunk = buffer.subarray(0, bytesRead)
+      // The overlap is read only to complete a marker that starts before `end`
+      const startsBefore = (text: string) => {
+        const at = chunk.indexOf(text)
+        return at !== -1 && start + at < end
+      }
+      if (BOUNDARY_TEXTS.some(startsBefore)) return true
     }
     return false
   } finally {
     await handle.close()
   }
+}
+
+/**
+ * A transcript can store one reply as several records, one per content block,
+ * each repeating the reply's usage. Returns false for a repeat.
+ */
+export function isFirstOfReply(seen: Set<string>, record: { message?: unknown }): boolean {
+  const id = (record.message as { id?: unknown } | undefined)?.id
+  if (typeof id !== 'string') return true
+  if (seen.has(id)) return false
+  seen.add(id)
+  return true
+}
+
+/** Join the records of each reply into one, keeping the first one's place. */
+export function mergeReplies(records: AssistantRecord[]): AssistantRecord[] {
+  const byId = new Map<string, AssistantRecord>()
+  const merged: AssistantRecord[] = []
+  for (const record of records) {
+    const id = (record.message as { id?: string } | undefined)?.id
+    const earlier = id ? byId.get(id) : undefined
+    if (!earlier) {
+      const copy = { ...record, message: { ...record.message } }
+      if (id) byId.set(id, copy)
+      merged.push(copy)
+      continue
+    }
+    const blocks = (content: unknown) => (Array.isArray(content) ? content : [])
+    earlier.message.content = [...blocks(earlier.message.content), ...blocks(record.message.content)]
+    earlier.message.usage = record.message.usage ?? earlier.message.usage
+  }
+  return merged
 }
 
 /**
@@ -150,13 +192,19 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
   const turns: TurnMetrics[] = []
   let turnIndex = 0
 
+  const replies = mergeReplies(records.filter((r): r is AssistantRecord => r.type === 'assistant'))
+  const replyById = new Map(replies.map((r) => [(r.message as { id?: string })?.id, r]))
+  const seenReplies = new Set<string>()
+
   for (const record of records) {
     if (isCompactBoundary(record)) {
       for (const turn of turns) turn.beforeResume = true
       continue
     }
     if (record.type !== 'assistant') continue
-    const assistant = record as AssistantRecord
+    if (!isFirstOfReply(seenReplies, record as AssistantRecord)) continue
+    const id = ((record as AssistantRecord).message as { id?: string })?.id
+    const assistant = (id && replyById.get(id)) || (record as AssistantRecord)
     if (!assistant.message?.usage) continue
 
     const usage = normalizeUsage(assistant.message.usage)

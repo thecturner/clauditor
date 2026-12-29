@@ -4,6 +4,7 @@ import { scrubSecrets } from '../features/secret-scrubber.js'
 import type { StopHookInput, HookDecision, SessionRecord, AssistantRecord } from '../types.js'
 import { createHash } from 'node:crypto'
 import { logActivity } from '../features/activity-log.js'
+import { mergeReplies } from '../daemon/parser.js'
 import { savePostCompactSummary } from '../features/session-state.js'
 import { readStdin, outputDecision } from './shared.js'
 
@@ -65,8 +66,7 @@ export function analyzeForLoop(input: StopHookInput): HookDecision {
   }
 
   // Get the last N assistant records with tool calls
-  const assistantRecords = records
-    .filter((r): r is AssistantRecord => r.type === 'assistant')
+  const assistantRecords = mergeReplies(records.filter((r): r is AssistantRecord => r.type === 'assistant'))
     .slice(-6)
 
   if (assistantRecords.length < 3) return {}

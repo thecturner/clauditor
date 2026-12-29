@@ -12,9 +12,10 @@
  * - Files touched by subagents
  */
 
-import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, existsSync, statSync, openSync, readSync, closeSync } from 'node:fs'
 import { resolve, basename } from 'node:path'
 import { homedir } from 'node:os'
+import { reportReadError } from '../daemon/recent-transcripts.js'
 
 export type SubagentCategory = 'fix' | 'query' | 'research' | 'find' | 'check' | 'create' | 'other'
 
@@ -93,15 +94,16 @@ export function scanSubagents(cwd: string, { metaOnly = false } = {}): SubagentS
               turnCount,
               timestamp: mtime,
             })
-          } catch {
-            // Skip unreadable meta files
+          } catch (err) {
+            reportReadError(err, resolve(subagentsDir, metaFile))
           }
         }
-      } catch {
-        // Skip unreadable session dirs
+      } catch (err) {
+        reportReadError(err, subagentsDir)
       }
     }
-  } catch {
+  } catch (err) {
+    reportReadError(err, projectDir)
     return emptySummary()
   }
 
@@ -145,12 +147,12 @@ export function scanSessionSubagents(sessionId: string): SubagentSignal[] {
           turnCount,
           timestamp: mtime,
         })
-      } catch {
-        // Skip
+      } catch (err) {
+        reportReadError(err, resolve(subagentsDir, metaFile))
       }
     }
-  } catch {
-    // Skip
+  } catch (err) {
+    reportReadError(err, subagentsDir)
   }
 
   return signals
@@ -246,8 +248,29 @@ export function findProjectDir(cwd: string): string | null {
 
   // Very long names are cut short and given a hash suffix
   const prefix = `${encoded.slice(0, MAX_DIR_NAME)}-`
-  const match = readdirSync(projectsDir).find((name) => name.startsWith(prefix))
+  // Several long paths can share the prefix, so ask the transcripts which is ours
+  const match = readdirSync(projectsDir)
+    .filter((name) => name.startsWith(prefix))
+    .find((name) => startedIn(resolve(projectsDir, name), cwd))
   return match ? resolve(projectsDir, match) : null
+}
+
+/** Whether a transcript in this folder records `cwd` near its start. */
+function startedIn(projectDir: string, cwd: string): boolean {
+  const wanted = `"cwd":${JSON.stringify(cwd)}`
+  const head = Buffer.alloc(64 * 1024)
+  return readdirSync(projectDir)
+    .filter((name) => name.endsWith('.jsonl'))
+    .some((name) => {
+      const path = resolve(projectDir, name)
+      if (!statSync(path).isFile()) return false
+      const fd = openSync(path, 'r')
+      try {
+        return head.toString('utf-8', 0, readSync(fd, head, 0, head.length, 0)).includes(wanted)
+      } finally {
+        closeSync(fd)
+      }
+    })
 }
 
 function isUUID(s: string): boolean {
@@ -259,9 +282,8 @@ function isUUID(s: string): boolean {
  * Only reads file paths from tool_use calls — does NOT parse full content.
  */
 function extractTranscriptMeta(jsonlPath: string): { files: string[]; turnCount: number } {
-  if (!existsSync(jsonlPath)) return { files: [], turnCount: 0 }
-
   try {
+    if (!statSync(jsonlPath).isFile()) return { files: [], turnCount: 0 }
     const content = readFileSync(jsonlPath, 'utf-8')
     const lines = content.split('\n').filter(l => l.trim())
     const files = new Set<string>()

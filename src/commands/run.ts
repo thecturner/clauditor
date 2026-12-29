@@ -23,8 +23,8 @@ export interface RunResult {
  * Run `claude` with auto-restart on session rotation.
  *
  * When clauditor's UserPromptSubmit hook blocks a session (exit code 2),
- * this restarts `claude` automatically. The SessionStart hook injects
- * the saved context into the fresh session — zero manual steps.
+ * this restarts `claude` automatically. To pick the saved context back up,
+ * the user types "continue" and pastes the line clauditor shows.
  */
 export async function runWithAutoRotation(opts: RunOptions): Promise<void> {
   preflight()

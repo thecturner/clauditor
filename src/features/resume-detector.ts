@@ -45,8 +45,9 @@ export function detectResumeAnomaly(
   // Check for output token spike: any turn with >10x median output
   // (the #38029 bug showed 652K tokens vs normal ~200-500)
   const spikeThreshold = Math.max(median * 10, MIN_SPIKE_TOKENS)
+  // A reply that called a tool, such as writing a large file, is visible work
   for (const turn of after) {
-    if (turn.usage.output_tokens > spikeThreshold) {
+    if (turn.toolCalls.length === 0 && turn.usage.output_tokens > spikeThreshold) {
       result.detected = true
       result.outputTokenSpike = turn.usage.output_tokens
       break

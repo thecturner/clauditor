@@ -1,3 +1,4 @@
+import { isFirstOfReply } from '../daemon/parser.js'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
@@ -187,11 +188,12 @@ function analyzeSession(filePath: string): SessionProfile | null {
     const lines = content.split('\n')
 
     const turnTokens: number[] = []
+    const replies = new Set<string>()
 
     for (const line of lines) {
       try {
         const r = JSON.parse(line)
-        if (r.type === 'assistant' && r.message?.usage) {
+        if (r.type === 'assistant' && r.message?.usage && isFirstOfReply(replies, r)) {
           const u = r.message.usage
           const total =
             (u.input_tokens || 0) +

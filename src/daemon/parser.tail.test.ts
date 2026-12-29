@@ -132,3 +132,32 @@ describe('compaction markers', () => {
     expect(marked).toEqual([true, false])
   })
 })
+
+describe('a reply stored as several records', () => {
+  const part = (id: string, block: object, output = 100) => ({
+    type: 'assistant',
+    message: { id, role: 'assistant', content: [block], usage: { input_tokens: 1, output_tokens: output } },
+  })
+  const tool = (id: string, name: string) => ({ type: 'tool_use', id, name, input: {} })
+
+  it('counts as one turn, with usage once and every tool call', () => {
+    const turns = extractTurns([
+      part('m1', { type: 'text', text: 'hi' }),
+      part('m1', tool('t1', 'Read')),
+      part('m1', tool('t2', 'Edit')),
+      part('m2', tool('t3', 'Bash')),
+    ] as never)
+    expect(turns.map((t) => t.usage.output_tokens)).toEqual([100, 100])
+    expect(turns[0].toolCalls.map((c) => c.name)).toEqual(['Read', 'Edit'])
+  })
+
+  it('marks every turn before a compaction', () => {
+    const turns = extractTurns([
+      part('m1', tool('t1', 'Read')),
+      part('m2', tool('t2', 'Read')),
+      { type: 'system', subtype: 'compact_boundary' },
+      part('m3', tool('t3', 'Read')),
+    ] as never)
+    expect(turns.map((t) => Boolean(t.beforeResume))).toEqual([true, true, false])
+  })
+})

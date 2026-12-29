@@ -19,6 +19,7 @@ export class SessionWatcher {
   private store: SessionStore
   private projectsDir: string
   private projectPath: string | null
+  private pending = new Map<string, Promise<void>>()
   private pollInterval: number
 
   // Track file offsets for incremental reading
@@ -59,7 +60,7 @@ export class SessionWatcher {
       if (filePath.endsWith('.jsonl')) this.processFile(filePath)
     })
     this.watcher.on('change', (filePath) => {
-      if (filePath.endsWith('.jsonl')) this.processFileIncremental(filePath)
+      if (filePath.endsWith('.jsonl')) this.queueIncremental(filePath)
     })
   }
 
@@ -96,7 +97,10 @@ export class SessionWatcher {
       const entries = await readdir(dir, { withFileTypes: true })
       for (const entry of entries) {
         const fullPath = resolve(dir, entry.name)
-        if (entry.isDirectory()) {
+        // Projects can be symlinked in. Only the top level follows links, to avoid loops
+        const linked = entry.isSymbolicLink() && dir === this.projectsDir &&
+          (await stat(fullPath).catch(() => null))?.isDirectory()
+        if (entry.isDirectory() || linked) {
           await this.scanDirectory(fullPath)
         } else if (entry.name.endsWith('.jsonl')) {
           await this.processFile(fullPath)
@@ -113,6 +117,9 @@ export class SessionWatcher {
    */
   private async processFile(filePath: string): Promise<void> {
     try {
+      // A named pipe here would block the reader forever
+      if (!(await stat(filePath)).isFile()) return
+
       const { records, end } = await readJsonlFrom(filePath, 0)
 
       // Records are only needed for incremental reads, so keep them only while
@@ -127,6 +134,12 @@ export class SessionWatcher {
       // Skip this file, but say why
       reportReadError(err, filePath)
     }
+  }
+
+  /** One read per file at a time, so two changes cannot append the same records. */
+  private queueIncremental(filePath: string): void {
+    const previous = this.pending.get(filePath) ?? Promise.resolve()
+    this.pending.set(filePath, previous.then(() => this.processFileIncremental(filePath)))
   }
 
   /**

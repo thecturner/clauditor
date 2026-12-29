@@ -21,7 +21,10 @@ export async function listRecentTranscripts(projectsDir: string, maxAgeMs: numbe
     const entries = await readdir(dir, { withFileTypes: true }).catch(ignoreMissing(dir, []))
     for (const entry of entries) {
       const path = resolve(dir, entry.name)
-      if (entry.isDirectory()) {
+      // Projects can be symlinked in. Only the top level follows links, to avoid loops
+      const linked = entry.isSymbolicLink() && !project &&
+        (await stat(path).catch(ignoreMissing(path, null)))?.isDirectory()
+      if (entry.isDirectory() || linked) {
         if (entry.name !== 'subagents') await walk(path, project || entry.name)
       } else if (entry.name.endsWith('.jsonl')) {
         const info = await stat(path).catch(ignoreMissing(path, null))

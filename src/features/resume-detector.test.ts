@@ -85,3 +85,31 @@ describe('compaction', () => {
     expect(detectResumeAnomaly(turns, true).detected).toBe(false)
   })
 })
+
+describe('what counts after a compaction', () => {
+  const turn = (output_tokens: number, over: object = {}) => ({
+    turnIndex: 0, timestamp: '', cacheRatio: 1, toolCalls: [] as never[],
+    usage: { input_tokens: 1, output_tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+    ...over,
+  })
+
+  it('does not call a large reply that wrote a file a spike', () => {
+    const write = turn(50_000, { toolCalls: [{ name: 'Write', inputHash: 'h', outputHash: '' }] })
+    expect(detectResumeAnomaly([turn(10), turn(10), write], true).detected).toBe(false)
+  })
+
+  it('takes the median only from turns after the compaction', () => {
+    const old = turn(100_000, { beforeResume: true })
+    const turns = [old, old, old, turn(10), turn(10), turn(20_000)]
+    expect(detectResumeAnomaly(turns, true).outputTokenSpike).toBe(20_000)
+  })
+
+  it('needs four turns after the compaction to judge the cache', () => {
+    const stale = (created: number, beforeResume?: boolean) => turn(10, {
+      beforeResume, cacheRatio: 0.1,
+      usage: { input_tokens: 1, output_tokens: 10, cache_creation_input_tokens: created, cache_read_input_tokens: 100 },
+    })
+    const turns = [stale(1000, true), stale(2000, true), stale(3000), stale(4000)]
+    expect(detectResumeAnomaly(turns, true).cacheInvalidatedAfterResume).toBe(false)
+  })
+})

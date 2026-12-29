@@ -173,6 +173,9 @@ function extractNormalizedSteps(turns: TurnMetrics[]): string[] {
     }
   }
 
+  if (steps.length > MAX_STEPS_PER_SESSION) {
+    process.stderr.write(`clauditor: only the latest ${MAX_STEPS_PER_SESSION} of ${steps.length} commands of a session count\n`)
+  }
   return steps.slice(-MAX_STEPS_PER_SESSION)
 }
 
