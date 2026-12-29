@@ -169,8 +169,10 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
   const outputHashes = new Map<string, string>()
   for (const record of records) {
     if (record.type !== 'assistant') continue
-    for (const block of (record as AssistantRecord).message.content || []) {
-      if (block.type !== 'tool_use' || !block.id) continue
+    const content = (record as AssistantRecord).message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      if (block?.type !== 'tool_use' || !block.id) continue
       const result = toolResultMap.get(block.id)
       if (result) outputHashes.set(`${block.name}:${hashValue(block.input)}`, hashValue(result))
     }

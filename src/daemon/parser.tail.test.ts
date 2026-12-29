@@ -63,6 +63,37 @@ describe('extractTurns output hashes', () => {
     expect(first).toBe(hashes(calls(2))[1])
   })
 
+  const use = (id: string, name: string, usage?: object) =>
+    ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: { q: 1 } }], usage } })
+  const result = (id: string, content: string) =>
+    ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } })
+  const usage = { input_tokens: 1, output_tokens: 1 }
+  const extract = (records: object[]) => hashes(records as SessionRecord[])
+
+  it('does not share results between tools with the same input', () => {
+    const [read, grep] = extract([use('1', 'Read', usage), use('2', 'Grep', usage), result('1', 'a'), result('2', 'b')])
+    expect(read).not.toBe(grep)
+  })
+
+  it('keeps the earlier result when a later identical call has none', () => {
+    const [first] = extract([use('1', 'Read', usage), use('2', 'Read', usage), result('1', 'a')])
+    expect(first).not.toBe('')
+  })
+
+  it('uses results from records that carry no usage', () => {
+    const [first] = extract([use('1', 'Read', usage), use('2', 'Read'), result('2', 'b')])
+    expect(first).not.toBe('')
+  })
+
+  it('tolerates malformed assistant records', () => {
+    const records = [
+      { type: 'assistant' },
+      { type: 'assistant', message: { content: [null] } },
+      { type: 'assistant', message: { content: {} } },
+    ]
+    expect(extractTurns(records as unknown as SessionRecord[])).toEqual([])
+  })
+
   it('handles a long agent session quickly', () => {
     const started = Date.now()
     expect(extractTurns(calls(10_000))).toHaveLength(10_000)
