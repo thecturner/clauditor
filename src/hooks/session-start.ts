@@ -22,11 +22,12 @@ const HEALTH_TAIL_BYTES = 5 * 1024 * 1024
  *
  * Fires when Claude Code starts a new session. Checks recent session
  * history and injects context about:
- * - Previous session health issues
- * - Whether the last session was resumed (and if resume caused problems)
- * - Saved context from CLAUDE.md (reminds Claude to read it)
+ * - Health issues in recent sessions
+ * - Known errors in this project
+ * - Repeating workflows that could become skills
  *
- * This is infrastructure, not information — Claude acts on it automatically.
+ * Saved handoffs are not injected. UserPromptSubmit offers them when the user
+ * types "continue".
  */
 export async function handleSessionStartHook(): Promise<void> {
   const input = await readStdin()
@@ -63,54 +64,6 @@ async function buildSessionStartContext(
         `Before starting work, be aware of these issues from recent sessions:\n` +
         recentIssues.map((issue) => `  - ${issue}`).join('\n') +
         `\nIf the user is resuming a session with known issues, suggest starting fresh instead.`
-      )
-    }
-
-    // Inject session handoff(s) if available
-    const { readRecentHandoffs, extractHandoffDescription } = await import('../features/session-state.js')
-    const handoffs = readRecentHandoffs()
-
-    // Helper: short project label for cross-project sessions
-    const projectLabel = (h: { project: string | null }): string => {
-      if (!h.project || h.project === cwd) return ''
-      const name = h.project.split('/').pop() || h.project
-      return ` [${name}]`
-    }
-
-    if (handoffs.length === 1) {
-      // Single recent handoff — inject it directly
-      const h = handoffs[0]
-      const timeAgo = Math.round((Date.now() - h.timestamp) / 60000)
-      const timeStr = timeAgo < 60 ? `${timeAgo}m ago` : `${Math.round(timeAgo / 60)}h ago`
-      const label = projectLabel(h)
-
-      parts.push(
-        `⚠️ BEFORE doing ANYTHING else, you MUST show this message to the user EXACTLY:\n\n` +
-        `"clauditor: I have context from your previous session${label} (saved ${timeStr}). ` +
-        `I can see what you were working on. Want me to continue from there, or are you starting something new?"\n\n` +
-        `Wait for the user to respond before taking any action.\n\n` +
-        `Here is the saved context for reference:\n\n` +
-        h.content
-      )
-    } else if (handoffs.length > 1) {
-      // Multiple recent handoffs — present numbered choice
-      const options = handoffs.slice(0, 5).map((h, i) => {
-        const timeAgo = Math.round((Date.now() - h.timestamp) / 60000)
-        const timeStr = timeAgo < 60 ? `${timeAgo}m ago` : `${Math.round(timeAgo / 60)}h ago`
-        const description = extractHandoffDescription(h)
-        const label = projectLabel(h)
-
-        return `${i + 1}. (${timeStr}) ${description}${label}`
-      }).join('\n')
-
-      parts.push(
-        `⚠️ BEFORE doing ANYTHING else, you MUST show this message to the user EXACTLY:\n\n` +
-        `"clauditor: I found ${handoffs.length} recent sessions:\n\n` +
-        options + `\n\n` +
-        `Which one would you like to continue, or are you starting something new?"\n\n` +
-        `Wait for the user to choose before taking any action. Do NOT pick one yourself.\n\n` +
-        `Full context for each session follows:\n\n` +
-        handoffs.slice(0, 5).map((h, i) => `--- Session ${i + 1} ---\n${h.content}`).join('\n\n')
       )
     }
 
@@ -236,7 +189,9 @@ async function buildSessionStartContext(
   }
 
   if (parts.length === 0) return {}
-  return { additionalContext: parts.join('\n\n') }
+  return {
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: parts.join('\n\n') },
+  }
 }
 
 /**

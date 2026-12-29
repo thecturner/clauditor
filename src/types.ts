@@ -213,6 +213,7 @@ export interface HookDecision {
   decision?: 'block' | 'approve'
   reason?: string
   additionalContext?: string
+  hookSpecificOutput?: { hookEventName: 'SessionStart'; additionalContext: string }
 }
 
 // Model pricing table

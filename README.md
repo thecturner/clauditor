@@ -87,7 +87,7 @@ Requires Node.js 20+.
 
 **Supported platforms:** Claude Code CLI, VS Code extension, JetBrains extension. Does **not** work with Claude Code on the web (claude.ai/code).
 
-**Known limitation:** The "continue" prompt block works reliably in the CLI. In the VS Code extension, the `UserPromptSubmit` hook [may not fire consistently](https://github.com/anthropics/claude-code/issues/17277) — context is still injected via `SessionStart` but Claude may not always announce it. This is a Claude Code bug, not a clauditor issue.
+**Known limitation:** The "continue" prompt block works reliably in the CLI. In the VS Code extension, the `UserPromptSubmit` hook [may not fire consistently](https://github.com/anthropics/claude-code/issues/17277) — so saved sessions may not be offered there. This is a Claude Code bug, not a clauditor issue.
 
 ## How it works
 
@@ -124,9 +124,9 @@ Fires at the exact moment before Claude Code compacts your context. Saves sessio
 
 Fires after compaction. Merges Claude's own LLM-generated summary with mechanically extracted structured data (files, commits, commands) from the JSONL transcript.
 
-### `SessionStart` — injects previous session context
+### `SessionStart` — briefs a new session
 
-When you start a new session, clauditor reads saved handoff files for this project and injects them into Claude's context. If multiple sessions exist (last 24h), Claude presents the choice.
+When you start a new session, clauditor adds health warnings about recent sessions, known errors in this project and skill suggestions to Claude's context. It does not add saved handoffs: type "continue" to pick one.
 
 The hook reads only a limited slice of your transcripts. Health warnings come from the last 5 MB of the newest sessions of the past day (5 per project, 20 in total). Token and cache figures earlier in a very large session are not seen. Skill suggestions come from whole sessions of the past 7 days, up to 50 sessions and 100 MB, without subagent transcripts, and from the latest 2,000 Bash commands of each. Suggestions based on subagent descriptions use every past session started in the same directory. `clauditor suggest-skill` still reads every transcript, with the same 2,000 command limit.
 
@@ -445,7 +445,7 @@ After 200 turns, the history alone can be 200k+ tokens. A fresh session resets t
 | `PreToolUse` | `additionalContext` | Injects known error fixes before commands |
 | `PreCompact` | File write | Saves fallback state at compaction moment |
 | `PostCompact` | File write | Captures Claude's own LLM summary |
-| `SessionStart` | `additionalContext` | Injects previous session state |
+| `SessionStart` | `hookSpecificOutput.additionalContext` | Briefs a new session |
 | `Stop` | `decision: "block"` | Prevents infinite loops |
 
 ## Limitations
@@ -455,7 +455,7 @@ After 200 turns, the history alone can be 200k+ tokens. A fresh session resets t
 - **Cache reads may or may not count toward quota.** The exact quota accounting for Max plan subscribers is not published.
 - **Web sessions not supported.** Only CLI and IDE extensions write local JSONL files.
 - **Per-device only.** Sessions don't sync across machines.
-- **VS Code UserPromptSubmit limitation.** The "continue" prompt block works in CLI but [may not fire in VS Code](https://github.com/anthropics/claude-code/issues/17277). Context is still injected via SessionStart.
+- **VS Code UserPromptSubmit limitation.** The "continue" prompt block works in CLI but [may not fire in VS Code](https://github.com/anthropics/claude-code/issues/17277). Saved sessions may not be offered there.
 
 ## Development
 

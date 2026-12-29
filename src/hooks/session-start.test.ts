@@ -108,10 +108,34 @@ describe('session-start hook', () => {
     scanAll.mock.calls.length && scanned.push('the whole history')
     scanFiles.mockRestore()
     scanAll.mockRestore()
-    return { context: (output.mock.calls[0][0].additionalContext ?? '') as string, scanned }
+    return { context: (output.mock.calls[0][0].hookSpecificOutput?.additionalContext ?? '') as string, scanned }
   }
 
   const logged = () => stderr.mock.calls.map((call) => String(call[0])).join('')
+
+  it('sends its briefing in the field Claude Code reads for SessionStart', async () => {
+    await transcript('p/s', { body: brokenCache() })
+    await run()
+    expect(output.mock.calls[0][0]).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'SessionStart',
+        additionalContext: expect.stringContaining('broken cache'),
+      },
+    })
+  })
+
+  it('does not inject saved handoffs, from this project or another', async () => {
+    cwd = '/work/here'
+    for (const [dir, project] of [['-work-here', '/work/here'], ['-work-other', '/work/other']]) {
+      await mkdir(join(home, '.clauditor/sessions', dir), { recursive: true })
+      await writeFile(
+        join(home, '.clauditor/sessions', dir, `${Date.now()}.md`),
+        `**Project:** ${project}\nsaved-handoff-text\n`,
+      )
+    }
+    await run()
+    expect(output.mock.calls[0][0]).toEqual({})
+  })
 
   it('warns about a recent session with broken cache, reading only its end', async () => {
     const path = await transcript('p/s', { body: brokenCache() })
