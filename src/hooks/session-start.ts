@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { HookDecision } from '../types.js'
 import { parseJsonlTail, extractTurns, extractModel } from '../daemon/parser.js'
-import { listRecentTranscripts, newestPerProject, selectWithinBudget, type Transcript } from '../daemon/recent-transcripts.js'
+import { listRecentTranscripts, newestPerProject, reportReadError, selectWithinBudget, type Transcript } from '../daemon/recent-transcripts.js'
 import { detectCacheDegradation } from '../features/cache-health.js'
 import { hasResumeBoundary, detectResumeAnomaly } from '../features/resume-detector.js'
 import { logActivity } from '../features/activity-log.js'
@@ -197,7 +197,8 @@ async function buildSessionStartContext(
     const selected = selectWithinBudget(transcripts, WORKFLOW_LIMITS)
     if (selected.length < transcripts.length) {
       process.stderr.write(
-        `clauditor: workflow suggestions read ${selected.length} of ${transcripts.length} recent sessions\n`
+        `clauditor: workflow suggestions selected ${selected.length} of ${transcripts.length} recent sessions ` +
+        `(limit ${WORKFLOW_LIMITS.maxFiles} sessions, ${WORKFLOW_LIMITS.maxBytes / 1024 / 1024} MB)\n`
       )
     }
     await watcher.scanFiles(selected.map((t) => t.path))
@@ -253,7 +254,12 @@ async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]>
     try {
       const records = await parseJsonlTail(file.path, HEALTH_TAIL_BYTES)
       const turns = extractTurns(records)
-      if (turns.length < 3) continue
+      if (turns.length < 3) {
+        if (file.size > HEALTH_TAIL_BYTES) {
+          process.stderr.write(`clauditor: health not checked, records too large: ${file.path}\n`)
+        }
+        continue
+      }
 
       const cacheHealth = detectCacheDegradation(turns)
       if (cacheHealth.degradationDetected) {
@@ -273,8 +279,8 @@ async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]>
           )
         }
       }
-    } catch {
-      continue
+    } catch (err) {
+      reportReadError(err)
     }
   }
 

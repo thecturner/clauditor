@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from 'node:fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, chmodSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SessionWatcher } from './watcher.js'
@@ -69,5 +69,62 @@ describe('SessionWatcher', () => {
     } finally {
       await watcher.stop()
     }
+  })
+
+  it('has the store filled by the time scanFiles resolves', async () => {
+    const store = new SessionStore()
+    const watcher = new SessionWatcher(store, { projectsDir })
+
+    await watcher.scanFiles([filePath])
+
+    expect(store.getAll()[0].turns).toHaveLength(2)
+  })
+
+  it('reads a line that was half written on the previous pass', async () => {
+    const store = new SessionStore()
+    const watcher = new SessionWatcher(store, { projectsDir })
+    const line = assistantLine(3)
+    appendFileSync(filePath, line.slice(0, 50))
+
+    await watcher.start()
+    try {
+      // A full re-parse would hide a lost line, so count the records kept
+      const records = () => (watcher as any).fileRecords.values().next().value
+      expect(records()).toHaveLength(2)
+      appendFileSync(filePath, line.slice(50, 80))
+      await (watcher as any).processFileIncremental(filePath)
+      expect(records()).toHaveLength(2)
+      appendFileSync(filePath, line.slice(80))
+      await (watcher as any).processFileIncremental(filePath)
+      expect(records()).toHaveLength(3)
+    } finally {
+      await watcher.stop()
+    }
+  })
+
+  it('does not count a complete last line twice when its newline arrives', async () => {
+    const store = new SessionStore()
+    const watcher = new SessionWatcher(store, { projectsDir })
+    appendFileSync(filePath, assistantLine(3).trimEnd())
+
+    await watcher.start()
+    try {
+      // A complete last line counts straight away, and its offset is remembered
+      expect(store.getAll()[0].turns).toHaveLength(3)
+      expect((watcher as any).fileOffsets.get(filePath)).toBe(statSync(filePath).size)
+      appendFileSync(filePath, '\n' + assistantLine(4))
+      await (watcher as any).processFileIncremental(filePath)
+      expect(store.getAll()[0].turns).toHaveLength(4)
+    } finally {
+      await watcher.stop()
+    }
+  })
+
+  it.skipIf(process.getuid?.() === 0)('reports a transcript it cannot open', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    chmodSync(filePath, 0o000)
+    await new SessionWatcher(new SessionStore(), { projectsDir }).scanFiles([filePath])
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining('cannot read history'))
+    stderr.mockRestore()
   })
 })

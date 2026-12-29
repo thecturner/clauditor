@@ -25,7 +25,8 @@ export async function listRecentTranscripts(projectsDir: string, maxAgeMs: numbe
         if (entry.name !== 'subagents') await walk(path, project || entry.name)
       } else if (entry.name.endsWith('.jsonl')) {
         const info = await stat(path).catch(ignoreMissing(null))
-        if (info && info.mtimeMs > cutoff) {
+        // A named pipe with this name would block the reader forever
+        if (info?.isFile() && info.mtimeMs > cutoff) {
           recent.push({ path, project, mtimeMs: info.mtimeMs, size: info.size })
         }
       }
@@ -67,10 +68,15 @@ export function newestPerProject(
     .slice(0, total)
 }
 
-/** A missing path is normal. Anything else is reported, and the hook carries on. */
+/** A missing path is normal. Anything else is reported, and the caller carries on. */
+export function reportReadError(err: unknown): void {
+  const { code, message } = err as NodeJS.ErrnoException
+  if (code !== 'ENOENT') process.stderr.write(`clauditor: cannot read history: ${message}\n`)
+}
+
 function ignoreMissing<T>(fallback: T) {
-  return (err: NodeJS.ErrnoException): T => {
-    if (err.code !== 'ENOENT') process.stderr.write(`clauditor: cannot read history: ${err.message}\n`)
+  return (err: unknown): T => {
+    reportReadError(err)
     return fallback
   }
 }

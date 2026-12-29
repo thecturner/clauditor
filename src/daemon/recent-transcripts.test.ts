@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -45,6 +46,12 @@ describe('listRecentTranscripts', () => {
     expect((await list()).map((t) => relative(dir, t.path))).toEqual(['a/fresh.jsonl'])
   })
 
+  it('skips a named pipe, which would block the reader', async () => {
+    await mkdir(join(dir, 'a'), { recursive: true })
+    execFileSync('mkfifo', [join(dir, 'a', 'pipe.jsonl')])
+    expect(await list()).toEqual([])
+  })
+
   it('is silent for a missing directory and reports other errors', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     expect(await listRecentTranscripts(join(dir, 'nope'), HOUR)).toEqual([])
@@ -63,6 +70,10 @@ describe('selectWithinBudget', () => {
   it('stops at the file limit', () => {
     const picked = selectWithinBudget([t('1', 1), t('2', 1), t('3', 1)], { maxFiles: 2, maxBytes: 100 })
     expect(picked.map((x) => x.path)).toEqual(['1', '2'])
+  })
+
+  it('takes a file that exactly fills the budget', () => {
+    expect(selectWithinBudget([t('1', 1000)], { maxFiles: 1, maxBytes: 1000 })).toHaveLength(1)
   })
 
   it('passes over files that do not fit and keeps smaller older ones', () => {

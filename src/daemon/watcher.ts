@@ -1,10 +1,11 @@
 import { watch, type FSWatcher } from 'chokidar'
 import { resolve, basename, sep } from 'node:path'
 import { homedir } from 'node:os'
-import { readdir, stat, open } from 'node:fs/promises'
-import { parseJsonlLine, parseJsonlFile, extractTurns, extractModel, extractSessionContext } from './parser.js'
+import { readdir, stat } from 'node:fs/promises'
+import { readJsonlFrom, extractTurns, extractModel, extractSessionContext } from './parser.js'
 import { hasResumeBoundary } from '../features/resume-detector.js'
 import { SessionStore } from './store.js'
+import { reportReadError } from './recent-transcripts.js'
 import type { SessionRecord } from '../types.js'
 
 export interface WatcherOptions {
@@ -115,20 +116,19 @@ export class SessionWatcher {
    */
   private async processFile(filePath: string): Promise<void> {
     try {
-      const records = await parseJsonlFile(filePath)
+      const { records, end } = await readJsonlFrom(filePath, 0)
 
-      // Cache records and track file size for incremental reads
+      // Records are only needed for incremental reads, so keep them only while
+      // watching. A one-shot scan would otherwise hold every transcript in memory.
       if (this.retainRecords) {
         this.fileRecords.set(filePath, records)
-        try {
-          const fileStat = await stat(filePath)
-          this.fileOffsets.set(filePath, fileStat.size)
-        } catch {}
+        this.fileOffsets.set(filePath, end)
       }
 
       this.updateStore(filePath, records)
-    } catch {
-      // Ignore corrupt or in-progress files
+    } catch (err) {
+      // Skip this file, but say why
+      reportReadError(err)
     }
   }
 
@@ -152,31 +152,14 @@ export class SessionWatcher {
         return this.processFile(filePath)
       }
 
-      // Read only the new bytes
-      const fh = await open(filePath, 'r')
-      try {
-        const newBytes = Buffer.alloc(fileStat.size - lastOffset)
-        await fh.read(newBytes, 0, newBytes.length, lastOffset)
+      const { records, end } = await readJsonlFrom(filePath, lastOffset)
 
-        const newContent = newBytes.toString('utf-8')
-        const newLines = newContent.split('\n')
-        const newRecords: SessionRecord[] = []
+      // Append new records to cache
+      const allRecords = [...(this.fileRecords.get(filePath) || []), ...records]
+      this.fileRecords.set(filePath, allRecords)
+      this.fileOffsets.set(filePath, end)
 
-        for (const line of newLines) {
-          const record = parseJsonlLine(line)
-          if (record) newRecords.push(record)
-        }
-
-        // Append new records to cache
-        const existingRecords = this.fileRecords.get(filePath) || []
-        const allRecords = [...existingRecords, ...newRecords]
-        this.fileRecords.set(filePath, allRecords)
-        this.fileOffsets.set(filePath, fileStat.size)
-
-        this.updateStore(filePath, allRecords)
-      } finally {
-        await fh.close()
-      }
+      this.updateStore(filePath, allRecords)
     } catch {
       // Incremental failed — fall back to full parse
       return this.processFile(filePath)

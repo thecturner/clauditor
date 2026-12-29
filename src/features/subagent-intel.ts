@@ -216,24 +216,10 @@ export function detectPatterns(signals: SubagentSignal[]): Array<{
 
 // ─── Helpers ────────────────────────────────────────────────
 
+/** The directory Claude Code uses for exactly this working directory. */
 function findProjectDir(cwd: string): string | null {
-  const claudeProjectsDir = resolve(homedir(), '.claude', 'projects')
-  if (!existsSync(claudeProjectsDir)) return null
-
-  try {
-    const dirs = readdirSync(claudeProjectsDir, { withFileTypes: true })
-      .filter(d => d.isDirectory())
-
-    const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-')
-
-    for (const dir of dirs) {
-      if (dir.name.includes(encoded.slice(0, 30)) || encoded.includes(dir.name.slice(0, 30))) {
-        return resolve(claudeProjectsDir, dir.name)
-      }
-    }
-  } catch {}
-
-  return null
+  const projectDir = resolve(homedir(), '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+  return existsSync(projectDir) ? projectDir : null
 }
 
 function isUUID(s: string): boolean {

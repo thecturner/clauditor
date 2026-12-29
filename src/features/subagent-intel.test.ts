@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-import { homedir } from 'node:os'
 import {
   classifySubagent,
   scanSubagents,
@@ -104,7 +104,23 @@ describe('detectPatterns', () => {
 
 const TEST_CWD = '/tmp/test-subagent-intel-project'
 const ENCODED = TEST_CWD.replace(/[^a-zA-Z0-9]/g, '-')
-const PROJECT_DIR = resolve(homedir(), '.claude', 'projects', ENCODED)
+
+// Each test gets its own HOME, so the real project directories are never touched
+let PROJECT_DIR: string
+let home: string
+let previousHome: string | undefined
+
+beforeEach(() => {
+  previousHome = process.env.HOME
+  home = mkdtempSync(resolve(tmpdir(), 'clauditor-subagents-'))
+  process.env.HOME = home
+  PROJECT_DIR = resolve(home, '.claude', 'projects', ENCODED)
+})
+
+afterEach(() => {
+  process.env.HOME = previousHome
+  rmSync(home, { recursive: true, force: true })
+})
 
 describe('scanSubagents', () => {
   beforeEach(() => {
@@ -130,8 +146,9 @@ describe('scanSubagents', () => {
     )
   })
 
-  afterEach(() => {
-    try { rmSync(PROJECT_DIR, { recursive: true }) } catch {}
+  it('uses only the directory of this exact working directory', () => {
+    expect(scanSubagents(`${TEST_CWD}/child`).total).toBe(0)
+    expect(scanSubagents('/tmp').total).toBe(0)
   })
 
   it('scans all sessions and returns signals', () => {
@@ -149,6 +166,7 @@ describe('scanSubagents', () => {
     const turns = (metaOnly: boolean) =>
       scanSubagents(TEST_CWD, { metaOnly }).signals.reduce((sum, s) => sum + s.turnCount, 0)
     expect(turns(false)).toBe(1)
+    expect(scanSubagents(TEST_CWD).signals.reduce((sum, s) => sum + s.turnCount, 0)).toBe(1)
     expect(turns(true)).toBe(0)
   })
 
@@ -167,10 +185,6 @@ describe('scanSessionSubagents', () => {
       resolve(sessionDir, 'agent-a1.meta.json'),
       JSON.stringify({ agentType: 'general-purpose', description: 'Fix build errors' })
     )
-  })
-
-  afterEach(() => {
-    try { rmSync(PROJECT_DIR, { recursive: true }) } catch {}
   })
 
   it('scans only the specified session', () => {

@@ -66,6 +66,34 @@ export async function parseJsonlFile(filePath: string): Promise<SessionRecord[]>
 }
 
 /**
+ * Parse everything from byte `offset`, and report how far the records go. A half
+ * written last line is left for the next read.
+ */
+export async function readJsonlFrom(
+  filePath: string,
+  offset: number,
+): Promise<{ records: SessionRecord[]; end: number }> {
+  const handle = await open(filePath, 'r')
+  try {
+    const { size } = await handle.stat()
+    const buffer = Buffer.alloc(Math.max(0, size - offset))
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
+    const data = buffer.subarray(0, bytesRead)
+    const lastLine = data.lastIndexOf('\n') + 1
+    const complete = parseJsonlLine(data.toString('utf-8', lastLine))
+    const used = complete ? data.length : lastLine
+    const records = data
+      .toString('utf-8', 0, used)
+      .split('\n')
+      .map(parseJsonlLine)
+      .filter((record): record is SessionRecord => Boolean(record))
+    return { records, end: offset + used }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
  * Parse only the last `maxBytes` of a transcript, so the cost does not grow with the file.
  */
 export async function parseJsonlTail(filePath: string, maxBytes: number): Promise<SessionRecord[]> {
