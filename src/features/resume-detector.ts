@@ -1,6 +1,6 @@
 import type { TurnMetrics, ResumeAnomaly, SessionRecord } from '../types.js'
 
-const MIN_SPIKE_TOKENS = 50_000
+const MIN_SPIKE_TOKENS = 10_000
 
 /** The marker written where a conversation was compacted. */
 export function isCompactBoundary(record: SessionRecord): boolean {
@@ -44,7 +44,6 @@ export function detectResumeAnomaly(
 
   // Check for output token spike: any turn with >10x median output
   // (the #38029 bug showed 652K tokens vs normal ~200-500)
-  // Ordinary large replies, such as writing a file, reach tens of thousands
   const spikeThreshold = Math.max(median * 10, MIN_SPIKE_TOKENS)
   for (const turn of after) {
     if (turn.usage.output_tokens > spikeThreshold) {

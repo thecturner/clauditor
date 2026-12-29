@@ -74,10 +74,10 @@ describe('compaction', () => {
     expect(hasResumeBoundary([{ type: 'summary' } as never])).toBe(true)
   })
 
-  it('needs more than 50k tokens to call a turn a spike', () => {
+  it('needs more than 10k tokens to call a turn a spike', () => {
     const quiet = [turn(10), turn(10), turn(10)]
-    expect(detectResumeAnomaly([...quiet, turn(50_000)], true).outputTokenSpike).toBeNull()
-    expect(detectResumeAnomaly([...quiet, turn(50_001)], true).outputTokenSpike).toBe(50_001)
+    expect(detectResumeAnomaly([...quiet, turn(10_000)], true).outputTokenSpike).toBeNull()
+    expect(detectResumeAnomaly([...quiet, turn(10_001)], true).outputTokenSpike).toBe(10_001)
   })
 
   it('judges only the turns since the last compaction', () => {
