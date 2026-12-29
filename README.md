@@ -126,9 +126,11 @@ Fires after compaction. Merges Claude's own LLM-generated summary with mechanica
 
 ### `SessionStart` — briefs a new session
 
-When you start a new session, clauditor adds health warnings about recent sessions, known errors in this project and skill suggestions to Claude's context. It does not add saved handoffs: type "continue" to pick one.
+When a session starts, resumes, is cleared or is compacted, clauditor adds health warnings about recent sessions (from any project) and known errors in this project to Claude's context. A new session can also get one skill suggestion, built from this project's commands and offered once. A team knowledge brief is added if a hub is set up. It does not add saved handoffs: type "continue" to pick one.
 
-The hook reads only a limited slice of your transcripts. Health warnings come from the last 5 MB of the newest sessions of the past day (5 per project, 20 in total). Token and cache figures earlier in a very large session are not seen. Skill suggestions come from whole sessions of the past 7 days, up to 50 sessions and 100 MB, without subagent transcripts, and from the latest 2,000 Bash commands of each. Suggestions based on subagent descriptions use every past session started in the same directory. `clauditor suggest-skill` still reads every transcript, with the same 2,000 command limit.
+Text copied from transcripts, command output or the hub is cut to one short line, and known secret formats are redacted. Redaction cannot recognize every secret.
+
+The hook limits what it reads. Health warnings come from the last 5 MB of the newest sessions of the past day (5 per project, 20 in total). Token and cache figures earlier in a very large session are not seen, but the whole file is searched for a compaction marker when those last replies look wrong. Skill suggestions come from whole sessions of this project from the past 7 days, up to 50 sessions and 100 MB, without subagent transcripts, and from the latest 2,000 Bash commands of each. A suggestion based on subagent descriptions, which come from every past session started in this directory, is offered only when no command workflow is left to offer. Sessions left out are noted in the activity log. Saved handoffs older than 24 hours are deleted when "continue" or a command reads them. `clauditor suggest-skill` still reads every transcript, with the same 2,000 command limit.
 
 ### `PreToolUse` — prevents known errors
 
@@ -442,7 +444,7 @@ After 200 turns, the history alone can be 200k+ tokens. A fresh session resets t
 |---|---|---|
 | `UserPromptSubmit` | Exit code 2 + stderr | Hard block — stops prompt, shows message |
 | `PostToolUse` | Exit code 2 + stderr | Blocking error — Claude acknowledges and stops |
-| `PreToolUse` | `additionalContext` | Injects known error fixes before commands |
+| `PreToolUse` | `hookSpecificOutput.additionalContext` | Injects known error fixes before commands |
 | `PreCompact` | File write | Saves fallback state at compaction moment |
 | `PostCompact` | File write | Captures Claude's own LLM summary |
 | `SessionStart` | `hookSpecificOutput.additionalContext` | Briefs a new session |
@@ -463,7 +465,7 @@ After 200 turns, the history alone can be 200k+ tokens. A fresh session resets t
 git clone https://github.com/IyadhKhalfallah/clauditor.git
 cd clauditor
 npm install
-npm test        # 275 tests
+npm test        
 npm run build
 npm link        # makes `clauditor` available globally
 ```

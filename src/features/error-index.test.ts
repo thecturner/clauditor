@@ -341,3 +341,14 @@ describe('cleanupErrorIndex', () => {
     expect(readErrorIndex(c).length).toBe(0)
   })
 })
+
+describe('paths that share a directory name', () => {
+  it('keeps each project to its own errors', () => {
+    const dashed = `${tempDir}/w-x`
+    const slashed = `${tempDir}/w/x`
+    recordError(dashed, 'npm test', 'Error: only in the dashed one')
+    recordError(slashed, 'make all', 'Error: only in the slashed one')
+    expect(readErrorIndex(dashed).map((e) => e.command)).toEqual(['npm test'])
+    expect(readErrorIndex(slashed).map((e) => e.command)).toEqual(['make all'])
+  })
+})

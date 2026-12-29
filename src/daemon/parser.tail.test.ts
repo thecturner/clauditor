@@ -76,8 +76,10 @@ describe('extractTurns output hashes', () => {
   })
 
   it('keeps the earlier result when a later identical call has none', () => {
+    const [alone] = extract([use('1', 'Read', usage), result('1', 'a')])
     const [first] = extract([use('1', 'Read', usage), use('2', 'Read', usage), result('1', 'a')])
-    expect(first).not.toBe('')
+    expect(first).toBe(alone)
+    expect(extract([use('1', 'Read', usage)])[0]).toBe('')
   })
 
   it('uses results from records that carry no usage', () => {

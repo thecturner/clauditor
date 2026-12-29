@@ -274,3 +274,25 @@ COMPLETED:
     expect(scrubbed).toContain('Deployed successfully')
   })
 })
+
+describe('credentials on a command line', () => {
+  const value = ['not', 'a', 'real', 'value'].join('-')
+
+  it.each([
+    (v: string) => `curl -u admin:${v} https://x`,
+    (v: string) => `mysql -h db -p${v}`,
+    (v: string) => `sshpass -p ${v} ssh host`,
+    (v: string) => `tool --password ${v}`,
+    (v: string) => `tool --token=${v}`,
+    (v: string) => `curl -H "X-Api-Key: ${v}" x`,
+  ])('redacts %#', (command) => {
+    const { scrubbed, redactions } = scrubSecrets(command(value))
+    expect(scrubbed).not.toContain(value)
+    expect(scrubbed).toContain('[REDACTED]')
+    expect(redactions).toBeGreaterThan(0)
+  })
+
+  it.each(['mkdir -p build/out', 'git push -u origin main', 'docker run -u 1000:/data x'])('leaves %s alone', (command) => {
+    expect(scrubSecrets(command).scrubbed).toBe(command)
+  })
+})

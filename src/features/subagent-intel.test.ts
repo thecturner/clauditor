@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import {
   classifySubagent,
@@ -174,8 +174,15 @@ describe('scanSubagents', () => {
 
   it.skipIf(process.platform === 'win32')('skips a named pipe in place of a metadata file', () => {
     const dir = resolve(PROJECT_DIR, '00000000-0000-0000-0000-000000000001', 'subagents')
-    execFileSync('mkfifo', [resolve(dir, 'agent-pipe.meta.json')])
-    expect(scanSubagents(TEST_CWD).total).toBe(3)
+    const pipe = resolve(dir, 'agent-pipe.meta.json')
+    execFileSync('mkfifo', [pipe])
+    // If the pipe were opened, this writer would feed it a fourth agent instead of hanging the run
+    const writer = spawn('sh', ['-c', 'echo \'{"description":"from the pipe"}\' > "$0"', pipe])
+    try {
+      expect(scanSubagents(TEST_CWD).total).toBe(3)
+    } finally {
+      writer.kill()
+    }
   })
 
   it('uses only the directory of this exact working directory', () => {
