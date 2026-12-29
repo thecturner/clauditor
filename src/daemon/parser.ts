@@ -164,27 +164,21 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
     }
   }
 
+  // Identical calls share one output hash: the last one that has a result wins.
+  // Built in one pass, so the cost stays linear in the number of calls.
+  const outputHashes = new Map<string, string>()
+  for (const record of records) {
+    if (record.type !== 'assistant') continue
+    for (const block of (record as AssistantRecord).message.content || []) {
+      if (block.type !== 'tool_use' || !block.id) continue
+      const result = toolResultMap.get(block.id)
+      if (result) outputHashes.set(`${block.name}:${hashValue(block.input)}`, hashValue(result))
+    }
+  }
+
   for (const turn of turns) {
     for (const call of turn.toolCalls) {
-      const assistantRecords = records.filter(
-        (r) => r.type === 'assistant'
-      ) as AssistantRecord[]
-
-      for (const ar of assistantRecords) {
-        for (const block of ar.message.content || []) {
-          if (
-            block.type === 'tool_use' &&
-            block.name === call.name &&
-            hashValue(block.input) === call.inputHash &&
-            block.id
-          ) {
-            const result = toolResultMap.get(block.id)
-            if (result) {
-              call.outputHash = hashValue(result)
-            }
-          }
-        }
-      }
+      call.outputHash = outputHashes.get(`${call.name}:${call.inputHash}`) ?? ''
     }
   }
 
