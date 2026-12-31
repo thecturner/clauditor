@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawn } from 'node:child_process'
 import { resolve } from 'node:path'
@@ -210,7 +210,7 @@ describe('scanSubagents', () => {
     // A real directory tree, so that repository roots can exist
     let base: string
     beforeEach(() => {
-      base = mkdtempSync(resolve(tmpdir(), 'clauditor-repo-'))
+      base = realpathSync(mkdtempSync(resolve(tmpdir(), 'clauditor-repo-')))
       mkdirSync(resolve(base, 'repo', 'packages', 'api'), { recursive: true })
       mkdirSync(resolve(base, 'repo', '.git'))
     })
@@ -234,6 +234,46 @@ describe('scanSubagents', () => {
       startedIn(base)
       expect(scanSessionSubagents(resolve(base, 'repo'), SESSION)).toEqual([])
       expect(scanSessionSubagents(resolve(base, 'repo', 'packages', 'api'), SESSION)).toEqual([])
+    })
+
+    // A directory with a `.git` file, as worktrees and submodules have
+    const pointingAt = (gitDir: string, ...path: string[]) => {
+      const dir = resolve(base, ...path)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(resolve(dir, '.git'), `gitdir: ${gitDir}\n`)
+      return dir
+    }
+
+    it('finds the session from a worktree inside its own checkout', () => {
+      startedIn(resolve(base, 'repo'))
+      const tree = pointingAt(resolve(base, 'repo', '.git', 'worktrees', 'x'), 'repo', '.claude', 'worktrees', 'x')
+      expect(scanSessionSubagents(tree, SESSION)).toHaveLength(1)
+    })
+
+    it('reads a relative worktree pointer', () => {
+      startedIn(resolve(base, 'repo'))
+      const tree = pointingAt('../../.git/worktrees/x', 'repo', 'trees', 'x')
+      expect(scanSessionSubagents(tree, SESSION)).toHaveLength(1)
+    })
+
+    it('stops at a submodule', () => {
+      startedIn(resolve(base, 'repo'))
+      const sub = pointingAt('../.git/modules/lib', 'repo', 'lib')
+      expect(scanSessionSubagents(sub, SESSION)).toEqual([])
+    })
+
+    it('stops at a worktree that belongs to a repository elsewhere', () => {
+      startedIn(resolve(base, 'repo'))
+      const tree = pointingAt(resolve(base, 'other', '.git', 'worktrees', 'x'), 'repo', 'borrowed')
+      expect(scanSessionSubagents(tree, SESSION)).toEqual([])
+    })
+
+    it('does not follow a symlink back into the repository it was reached from', () => {
+      startedIn(resolve(base, 'repo'))
+      mkdirSync(resolve(base, 'other', 'pkg'), { recursive: true })
+      mkdirSync(resolve(base, 'other', '.git'))
+      symlinkSync(resolve(base, 'other', 'pkg'), resolve(base, 'repo', 'link'))
+      expect(scanSessionSubagents(resolve(base, 'repo', 'link'), SESSION)).toEqual([])
     })
 
     it('looks at no parent outside a repository', () => {

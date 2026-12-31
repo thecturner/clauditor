@@ -12,8 +12,8 @@
  * - Files touched by subagents
  */
 
-import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
-import { resolve, basename, dirname } from 'node:path'
+import { readdirSync, readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
+import { resolve, basename, dirname, sep } from 'node:path'
 import { reportReadError } from '../daemon/recent-transcripts.js'
 import { homedir } from 'node:os'
 
@@ -236,14 +236,50 @@ function findSessionSubagents(cwd: string, sessionId: string): string | null {
   return null
 }
 
-/** `cwd` and its parents up to the repository root. Outside a repository, only `cwd`. */
+/**
+ * `cwd`, then its parents up to the repository root. A worktree kept inside its
+ * own main checkout goes on up to that checkout. Outside a repository, only `cwd`.
+ * Parents follow the real path, as git does, so a symlink cannot lead the search
+ * into a different repository.
+ */
 function directoriesUpToRepoRoot(cwd: string): string[] {
-  const dirs = [cwd]
-  for (let dir = cwd; !existsSync(resolve(dir, '.git')); dir = dirname(dir)) {
+  let dir = realPathOf(cwd)
+  const dirs = [cwd, dir]
+  while (!existsSync(resolve(dir, '.git'))) {
     if (dirname(dir) === dir) return [cwd]
-    dirs.push(dirname(dir))
+    dir = dirname(dir)
+    dirs.push(dir)
   }
-  return dirs
+  const main = mainCheckoutAbove(dir)
+  while (main && dir !== main) {
+    dir = dirname(dir)
+    dirs.push(dir)
+  }
+  return [...new Set(dirs)]
+}
+
+function realPathOf(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+/** The main checkout of the worktree at `root`, if `root` lies inside it. */
+function mainCheckoutAbove(root: string): string | null {
+  let pointer: string
+  try {
+    pointer = readFileSync(resolve(root, '.git'), 'utf-8')
+  } catch {
+    return null // `.git` is a directory
+  }
+  const gitDir = resolve(root, /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1] ?? '')
+  const common = dirname(dirname(gitDir))
+  // Submodules point into `.git/modules`, and have a remote of their own
+  if (basename(dirname(gitDir)) !== 'worktrees' || basename(common) !== '.git') return null
+  const main = dirname(common)
+  return root.startsWith(main + sep) ? main : null
 }
 
 /** The directory Claude Code uses for exactly this working directory. */
