@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, chmodSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { execFileSync, spawn } from 'node:child_process'
 import { SessionWatcher } from './watcher.js'
 import { SessionStore } from './store.js'
 
@@ -68,6 +69,48 @@ describe('SessionWatcher', () => {
       expect(store.getAll()[0].turns).toHaveLength(3)
     } finally {
       await watcher.stop()
+    }
+  })
+
+  it('reads each appended line once across several passes', async () => {
+    const store = new SessionStore()
+    const watcher = new SessionWatcher(store, { projectsDir })
+    await watcher.start()
+    try {
+      for (const i of [3, 4]) {
+        appendFileSync(filePath, assistantLine(i))
+        await (watcher as any).processFileIncremental(filePath)
+      }
+      expect(store.getAll()[0].turns).toHaveLength(4)
+    } finally {
+      await watcher.stop()
+    }
+  })
+
+  it('reads the whole file again when an incremental read fails', async () => {
+    const store = new SessionStore()
+    const watcher = new SessionWatcher(store, { projectsDir })
+    await watcher.start()
+    try {
+      ;(watcher as any).fileOffsets.set(filePath, -1e15) // too large a buffer to allocate
+      appendFileSync(filePath, assistantLine(3))
+      await (watcher as any).processFileIncremental(filePath)
+      expect(store.getAll()[0].turns).toHaveLength(3)
+    } finally {
+      await watcher.stop()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('skips a named pipe in place of a transcript', async () => {
+    const pipe = join(projectsDir, 'proj', 'pipe.jsonl')
+    execFileSync('mkfifo', [pipe])
+    const writer = spawn('sh', ['-c', 'sleep 2; printf %s "$1" > "$0"', pipe, assistantLine(1)])
+    const store = new SessionStore()
+    try {
+      await new SessionWatcher(store, { projectsDir }).scanAll()
+      expect(store.getAll()).toHaveLength(1)
+    } finally {
+      writer.kill()
     }
   })
 

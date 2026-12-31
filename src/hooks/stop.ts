@@ -237,7 +237,7 @@ async function pushSubagentSignals(input: StopHookInput): Promise<void> {
     if (!hub) return
 
     const { scanSessionSubagents } = await import('../features/subagent-intel.js')
-    const signals = scanSessionSubagents(input.session_id)
+    const signals = scanSessionSubagents(cwd, input.session_id)
     if (signals.length === 0) return
 
     const { queueAndSend } = await import('../hub/push-queue.js')

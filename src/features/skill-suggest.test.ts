@@ -113,8 +113,15 @@ describe('long sessions', () => {
           session(label, ['early-one', 'early-two', ...Array.from({ length: filler }, (_, i) => `${label}${i}xxxxxxxx`)])
         )
       )
-    expect(run(1998)).toHaveLength(1)
-    expect(run(2000)).toEqual([])
+    expect(run(998)).toHaveLength(1)
+    expect(run(1000)).toEqual([])
+  })
+
+  it('keeps at most 5 patterns', () => {
+    const sessions = Array.from({ length: 7 }, (_, k) =>
+      ['a', 'b', 'c'].map((label) => session(`${k}${label}`, [`a-${k}`, `b-${k}`, `c-${k}`]))
+    ).flat()
+    expect(detectWorkflowPatterns(sessions)).toHaveLength(5)
   })
 })
 
@@ -124,7 +131,9 @@ describe('subagent skill name', () => {
       sessionId: `s${i}`, agentId: `a${i}`, agentType: 'x', category: 'other' as const,
       description: 'z'.repeat(500), filesTouched: [], turnCount: 0, timestamp: 0,
     }))
-    expect(generateSubagentSkillSuggestions(signals)[0].name).toHaveLength(40)
+    const [suggestion] = generateSubagentSkillSuggestions(signals)
+    expect(suggestion.name).toHaveLength(40)
+    expect(suggestion.pattern.steps[0].input).toHaveLength(100)
   })
 })
 

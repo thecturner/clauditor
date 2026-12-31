@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import {
   classifySubagent,
@@ -159,10 +159,52 @@ describe('scanSubagents', () => {
     expect(scanSubagents(cwd).total).toBe(1)
   })
 
+  const SESSION = '00000000-0000-0000-0000-000000000001'
+
+  // The late writer unblocks a reader that lacks the guard, so the test fails instead of hanging
+  function withPipe(name: string, contents: string, check: () => void) {
+    const path = resolve(PROJECT_DIR, SESSION, 'subagents', name)
+    execFileSync('mkfifo', [path])
+    const writer = spawn('sh', ['-c', 'sleep 2; printf %s "$1" > "$0"', path, contents])
+    try {
+      check()
+    } finally {
+      writer.kill()
+    }
+  }
+
   it.skipIf(process.platform === 'win32')('skips a named pipe in place of a metadata file', () => {
-    const dir = resolve(PROJECT_DIR, '00000000-0000-0000-0000-000000000001', 'subagents')
-    execFileSync('mkfifo', [resolve(dir, 'agent-pipe.meta.json')])
-    expect(scanSubagents(TEST_CWD).total).toBe(3)
+    withPipe('agent-pipe.meta.json', '{"description":"from a pipe"}', () => {
+      expect(scanSubagents(TEST_CWD).total).toBe(3)
+      expect(scanSessionSubagents(TEST_CWD, SESSION)).toHaveLength(2)
+    })
+  })
+
+  it.skipIf(process.platform === 'win32')('skips a named pipe in place of a transcript', () => {
+    withPipe('agent-a1.jsonl', '{"type":"assistant"}', () => {
+      expect(scanSubagents(TEST_CWD).signals.reduce((sum, s) => sum + s.turnCount, 0)).toBe(0)
+    })
+  })
+
+  it('uses neither directory when two share a long name prefix', () => {
+    const cwd = `/tmp/${'deep'.repeat(60)}`
+    const prefix = cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)
+    for (const name of [`${prefix}-one`, `${prefix}-two`]) {
+      const dir = resolve(home, '.claude', 'projects', name, SESSION, 'subagents')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(resolve(dir, 'agent-c.meta.json'), JSON.stringify({ description: 'Check logs' }))
+    }
+    expect(scanSubagents(cwd).total).toBe(0)
+  })
+
+  it.each(['x-other', '-'])('does not take a long directory that only partly matches (%s)', (tail) => {
+    const cwd = `/tmp/${'deep'.repeat(60)}`
+    const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+    const name = tail === '-' ? `${encoded.slice(0, 200)}abc` : `${encoded.slice(0, 30)}${tail}`
+    const dir = resolve(home, '.claude', 'projects', name, SESSION, 'subagents')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(resolve(dir, 'agent-c.meta.json'), JSON.stringify({ description: 'Check logs' }))
+    expect(scanSubagents(cwd).total).toBe(0)
   })
 
   it('uses only the directory of this exact working directory', () => {
@@ -207,20 +249,17 @@ describe('scanSessionSubagents', () => {
   })
 
   it('scans only the specified session', () => {
-    const signals = scanSessionSubagents('00000000-0000-0000-0000-000000000001')
+    const signals = scanSessionSubagents(TEST_CWD, '00000000-0000-0000-0000-000000000001')
     expect(signals.length).toBe(1)
     expect(signals[0].description).toBe('Fix build errors')
   })
 
-  it('finds the session whatever directory it started in', () => {
-    const other = resolve(home, '.claude', 'projects', '-elsewhere', '00000000-0000-0000-0000-0000000000aa', 'subagents')
-    mkdirSync(other, { recursive: true })
-    writeFileSync(resolve(other, 'agent-b.meta.json'), JSON.stringify({ description: 'Check logs' }))
-    expect(scanSessionSubagents('00000000-0000-0000-0000-0000000000aa')).toHaveLength(1)
+  it('does not look in another working directory', () => {
+    expect(scanSessionSubagents('/tmp/elsewhere', '00000000-0000-0000-0000-000000000001')).toEqual([])
   })
 
   it('returns empty for non-existent session', () => {
-    const signals = scanSessionSubagents('99999999-9999-9999-9999-999999999999')
+    const signals = scanSessionSubagents(TEST_CWD, '99999999-9999-9999-9999-999999999999')
     expect(signals.length).toBe(0)
   })
 })

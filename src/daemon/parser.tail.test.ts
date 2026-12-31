@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { extractTurns, hasCompactBoundaryBefore, parseJsonlTail } from './parser.js'
+import { extractTurns, hasResumeMarkerBefore, parseJsonlTail } from './parser.js'
 import type { SessionRecord } from '../types.js'
 
 const line = (uuid: string) => JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: 'x' } })
@@ -21,13 +21,19 @@ describe('parseJsonlTail', () => {
   })
 
   const uuids = async (maxBytes: number) =>
-    (await parseJsonlTail(path, maxBytes)).map((r) => (r as { uuid?: string }).uuid)
+    (await parseJsonlTail(path, maxBytes)).records.map((r) => (r as { uuid?: string }).uuid)
 
   it('keeps the first record when the whole file fits', async () => {
     expect(await uuids(10_000)).toEqual(['a', 'b', 'c'])
   })
 
-  it('drops the record cut off at the start of the tail', async () => {
+  it('says how many bytes it left out, up to the first whole record', async () => {
+    const one = line('a').length + 1
+    expect((await parseJsonlTail(path, 10_000)).unreadBytes).toBe(0)
+    expect((await parseJsonlTail(path, line('c').length + 10)).unreadBytes).toBe(2 * one)
+  })
+
+  it('returns only the records after the cut', async () => {
     expect(await uuids(line('c').length + 10)).toEqual(['c'])
   })
 })
@@ -76,8 +82,9 @@ describe('extractTurns output hashes', () => {
   })
 
   it('keeps the earlier result when a later identical call has none', () => {
+    const [alone] = extract([use('1', 'Read', usage), result('1', 'a')])
     const [first] = extract([use('1', 'Read', usage), use('2', 'Read', usage), result('1', 'a')])
-    expect(first).not.toBe('')
+    expect(first).toBe(alone)
   })
 
   it('uses results from records that carry no usage', () => {
@@ -104,7 +111,7 @@ describe('extractTurns output hashes', () => {
   })
 })
 
-describe('compaction markers', () => {
+describe('hasResumeMarkerBefore', () => {
   let dir: string
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'clauditor-marker-'))
@@ -113,22 +120,25 @@ describe('compaction markers', () => {
     await rm(dir, { recursive: true, force: true })
   })
 
-  const marker = '{"type":"system","subtype":"compact_boundary"}\n'
-
-  it('finds a marker that straddles two chunks, and only before the given byte', async () => {
+  const found = async (first: string, end?: number) => {
     const path = join(dir, 's.jsonl')
-    const text = 'x'.repeat(100) + '\n' + marker + 'y'.repeat(100)
+    const text = `${first}\n${line('a')}\n`
     await writeFile(path, text)
-    for (let chunk = 1; chunk <= 70; chunk += 3) {
-      expect(await hasCompactBoundaryBefore(path, text.length, chunk)).toBe(true)
-    }
-    expect(await hasCompactBoundaryBefore(path, 100, 16)).toBe(false)
+    return hasResumeMarkerBefore(path, end ?? text.length)
+  }
+
+  it('finds both kinds of marker', async () => {
+    expect(await found('{"type":"summary","summary":"s"}')).toBe(true)
+    expect(await found('{"type":"compact_boundary"}')).toBe(true)
   })
 
-  it('marks the turns that came before the last compaction', () => {
-    const reply = { type: 'assistant', message: { content: [], usage: { output_tokens: 1 } } }
-    const records = [reply, { type: 'system', subtype: 'compact_boundary' }, reply]
-    const marked = extractTurns(records as unknown as SessionRecord[]).map((t) => Boolean(t.beforeResume))
-    expect(marked).toEqual([true, false])
+  it('ignores ordinary compaction and markers only mentioned inside a record', async () => {
+    expect(await found('{"type":"system","subtype":"compact_boundary"}')).toBe(false)
+    expect(await found('{"type":"assistant","input":{"type":"summary"}}')).toBe(false)
+  })
+
+  it('looks no further than the given byte', async () => {
+    const marker = '{"type":"summary","summary":"s"}'
+    expect(await found(`${line('b')}\n${marker}`, line('b').length + 1)).toBe(false)
   })
 })

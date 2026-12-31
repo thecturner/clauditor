@@ -113,6 +113,8 @@ export class SessionWatcher {
    */
   private async processFile(filePath: string): Promise<void> {
     try {
+      // A named pipe would block the reader forever
+      if (!(await stat(filePath)).isFile()) return
       const { records, end } = await readJsonlFrom(filePath, 0)
 
       // Records are only needed for incremental reads, so keep them only while

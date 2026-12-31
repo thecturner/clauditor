@@ -1,14 +1,4 @@
-import type { TurnMetrics, ResumeAnomaly, SessionRecord } from '../types.js'
-
-const MIN_SPIKE_TOKENS = 10_000
-
-/** The marker written where a conversation was compacted. */
-export function isCompactBoundary(record: SessionRecord): boolean {
-  return (
-    record.type === 'compact_boundary' ||
-    (record.type === 'system' && (record as { subtype?: string }).subtype === 'compact_boundary')
-  )
-}
+import type { TurnMetrics, ResumeAnomaly, SessionRecord, CompactBoundaryRecord } from '../types.js'
 
 /**
  * Detect anomalous token usage after session resume.
@@ -20,7 +10,7 @@ export function isCompactBoundary(record: SessionRecord): boolean {
  *
  * Detection logic:
  * 1. Check if session has a compact_boundary (indicates resume)
- * 2. Check if a turn since the last compaction has abnormally high output tokens
+ * 2. Check if the first turn after resume has abnormally high output tokens
  * 3. Check if cache was invalidated after resume (cache_read drops, cache_creation spikes)
  */
 export function detectResumeAnomaly(
@@ -34,18 +24,16 @@ export function detectResumeAnomaly(
     cacheInvalidatedAfterResume: false,
   }
 
-  // Turns from before the last compaction say nothing about what followed it
-  const after = turns.filter((t) => !t.beforeResume)
-  if (!hasCompactBoundary || after.length < 2) return result
+  if (!hasCompactBoundary || turns.length < 2) return result
 
   // Find the median output tokens for "normal" turns
-  const outputTokens = after.map((t) => t.usage.output_tokens).sort((a, b) => a - b)
+  const outputTokens = turns.map((t) => t.usage.output_tokens).sort((a, b) => a - b)
   const median = outputTokens[Math.floor(outputTokens.length / 2)]
 
   // Check for output token spike: any turn with >10x median output
   // (the #38029 bug showed 652K tokens vs normal ~200-500)
-  const spikeThreshold = Math.max(median * 10, MIN_SPIKE_TOKENS)
-  for (const turn of after) {
+  const spikeThreshold = Math.max(median * 10, 10000)
+  for (const turn of turns) {
     if (turn.usage.output_tokens > spikeThreshold) {
       result.detected = true
       result.outputTokenSpike = turn.usage.output_tokens
@@ -55,8 +43,8 @@ export function detectResumeAnomaly(
 
   // Check for cache invalidation after resume (#40524 pattern):
   // After compact_boundary, cache_read stays flat while cache_creation grows
-  if (after.length >= 4) {
-    const lastFour = after.slice(-4)
+  if (turns.length >= 4) {
+    const lastFour = turns.slice(-4)
     const cacheReads = lastFour.map((t) => t.usage.cache_read_input_tokens)
     const cacheCreates = lastFour.map((t) => t.usage.cache_creation_input_tokens)
 
@@ -78,5 +66,7 @@ export function detectResumeAnomaly(
  * which indicates it was resumed or continued.
  */
 export function hasResumeBoundary(records: SessionRecord[]): boolean {
-  return records.some((r) => isCompactBoundary(r) || r.type === 'summary')
+  return records.some(
+    (r) => r.type === 'compact_boundary' || r.type === 'summary'
+  )
 }

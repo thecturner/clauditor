@@ -1,6 +1,8 @@
-import { isCompactBoundary } from '../features/resume-detector.js'
+import { hasResumeBoundary } from '../features/resume-detector.js'
 import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { readFile, open } from 'node:fs/promises'
+import { createInterface } from 'node:readline'
 import type {
   SessionRecord,
   UserRecord,
@@ -95,48 +97,50 @@ export async function readJsonlFrom(
 }
 
 /**
- * Parse only the last `maxBytes` of a transcript, so the cost does not grow with the file.
+ * Parse only the last `maxBytes` of a transcript, so the cost does not grow with
+ * the file. `unreadBytes` is how much of the start was left out, including the
+ * record the cut went through.
  */
-export async function parseJsonlTail(filePath: string, maxBytes: number): Promise<SessionRecord[]> {
+export async function parseJsonlTail(
+  filePath: string,
+  maxBytes: number,
+): Promise<{ records: SessionRecord[]; unreadBytes: number }> {
   const handle = await open(filePath, 'r')
   try {
     const { size } = await handle.stat()
     const start = Math.max(0, size - maxBytes)
     const buffer = Buffer.alloc(size - start)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
-    const lines = buffer.toString('utf-8', 0, bytesRead).split('\n')
+    const data = buffer.subarray(0, bytesRead)
     // Starting mid-file, the first line is almost always cut off
-    if (start > 0) lines.shift()
-    return lines.map(parseJsonlLine).filter((record): record is SessionRecord => Boolean(record))
+    const skipped = start > 0 ? data.indexOf('\n') + 1 || data.length : 0
+    const records = data
+      .toString('utf-8', skipped)
+      .split('\n')
+      .map(parseJsonlLine)
+      .filter((record): record is SessionRecord => Boolean(record))
+    return { records, unreadBytes: start + skipped }
   } finally {
     await handle.close()
   }
 }
 
-const BOUNDARY_TEXT = '"subtype":"compact_boundary"'
-const SEARCH_CHUNK_BYTES = 1024 * 1024
-
 /**
- * Whether a compaction marker starts before byte `end`. Searches backwards in
- * small chunks, so memory stays flat however large the file is.
+ * Whether a resume marker is recorded in the first `end` bytes. Reads one line at
+ * a time, so memory does not grow with the file.
  */
-export async function hasCompactBoundaryBefore(
-  filePath: string,
-  end: number,
-  chunkBytes = SEARCH_CHUNK_BYTES,
-): Promise<boolean> {
-  const handle = await open(filePath, 'r')
+export async function hasResumeMarkerBefore(filePath: string, end: number): Promise<boolean> {
+  const input = createReadStream(filePath, { end: end - 1 })
   try {
-    // Each chunk overlaps the next, so a marker across the join is still found
-    const buffer = Buffer.alloc(chunkBytes + BOUNDARY_TEXT.length)
-    for (let start = end; start > 0; ) {
-      start = Math.max(0, start - chunkBytes)
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
-      if (buffer.subarray(0, bytesRead).includes(BOUNDARY_TEXT)) return true
+    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      // Parse only the lines that can be a marker
+      if (!line.includes('"summary"') && !line.includes('"compact_boundary"')) continue
+      const record = parseJsonlLine(line)
+      if (record && hasResumeBoundary([record])) return true
     }
     return false
   } finally {
-    await handle.close()
+    input.destroy()
   }
 }
 
@@ -149,10 +153,6 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
   let turnIndex = 0
 
   for (const record of records) {
-    if (isCompactBoundary(record)) {
-      for (const turn of turns) turn.beforeResume = true
-      continue
-    }
     if (record.type !== 'assistant') continue
     const assistant = record as AssistantRecord
     if (!assistant.message?.usage) continue

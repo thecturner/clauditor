@@ -151,11 +151,14 @@ describe('session-start hook', () => {
 
   it('looks back a day for health and a week for suggestions', async () => {
     await transcript('p/two-days', { body: brokenCache(), ageMs: 2 * DAY })
+    await transcript('q/thirty-hours', { body: brokenCache(), ageMs: 30 * HOUR })
     const recent = await transcript('p/six-days', { ageMs: 6 * DAY })
     await transcript('p/eight-days', { ageMs: 8 * DAY })
     const { context, scanned } = await run()
     expect(context).toBe('')
-    expect(scanned.sort()).toEqual([join(recent, '..', 'two-days.jsonl'), recent].sort())
+    expect(scanned.sort()).toEqual(
+      [join(recent, '..', 'two-days.jsonl'), join(recent, '..', '..', 'q', 'thirty-hours.jsonl'), recent].sort()
+    )
   })
 
   it('warns about an output spike after a resume', async () => {
@@ -164,28 +167,41 @@ describe('session-start hook', () => {
     expect((await run()).context).toContain('token explosion')
   })
 
-  const boundary = { type: 'system', subtype: 'compact_boundary' }
   const spike = { output: 200_000 }
+  const summary = { type: 'summary', summary: 's' }
+  const spiked = () => jsonl(turns([{}, {}, {}, spike]))
 
-  it('warns about a spike after a compaction', async () => {
-    await transcript('p/s', { body: jsonl([boundary, ...turns([{}, {}, {}, spike])]) })
-    expect((await run()).context).toContain('token explosion')
-  })
-
-  it('ignores a spike from before the last compaction', async () => {
-    await transcript('p/s', { body: jsonl([...turns([spike]), boundary, ...turns([{}, {}, {}])]) })
+  it('does not treat an ordinary compaction as a resume', async () => {
+    const boundary = { type: 'system', subtype: 'compact_boundary' }
+    await transcript('p/s', { body: jsonl([boundary]) + spiked() })
     expect((await run()).context).toBe('')
   })
 
-  it('finds a compaction that is older than the part of the file it reads', async () => {
-    const body = jsonl([boundary]) + 'x'.repeat(6 * MB) + '\n' + jsonl(turns([{}, {}, {}, spike]))
-    await transcript('p/s', { body })
+  it.each([summary, { type: 'compact_boundary' }])('finds a $type marker older than the part it reads', async (marker) => {
+    await transcript('p/s', { body: jsonl([marker]) + 'x'.repeat(6 * MB) + '\n' + spiked() })
     expect((await run()).context).toContain('token explosion')
   })
 
-  it('does not call a large session resumed without a compaction', async () => {
-    await transcript('p/s', { body: jsonl(turns([{}, {}, {}, spike])), padBytes: 6 * MB })
+  it('finds a marker in the record the cut goes through', async () => {
+    const marker = { ...summary, padding: 'x'.repeat(6 * MB) }
+    await transcript('p/s', { body: jsonl([marker]) + spiked() })
+    expect((await run()).context).toContain('token explosion')
+  })
+
+  it('does not call a large session resumed without a marker', async () => {
+    await transcript('p/s', { body: spiked(), padBytes: 6 * MB })
     expect((await run()).context).toBe('')
+  })
+
+  it('names cache invalidation after a resume', async () => {
+    await transcript('p/s', { body: jsonl([summary]) + brokenCache() })
+    expect((await run()).context).toContain('cache invalidation')
+  })
+
+  it('says so when a large session has 3 replies in the part read', async () => {
+    await transcript('p/s', { body: jsonl(turns([{}, {}, {}])), padBytes: 6 * MB })
+    await run()
+    expect(logged()).toContain('health only partly checked, 3 replies')
   })
 
   it('says how many sessions the health limits left out', async () => {
@@ -197,7 +213,7 @@ describe('session-start hook', () => {
   it('says so when a large session has too few turns at its end', async () => {
     await transcript('p/s', { body: brokenCache() + 'x'.repeat(6 * MB) + '\n' })
     expect((await run()).context).toBe('')
-    expect(logged()).toContain('health not checked')
+    expect(logged()).toContain('health only partly checked')
   })
 
   it('keeps checking past a new session that has barely started', async () => {
@@ -215,7 +231,7 @@ describe('session-start hook', () => {
   it('says so when only two turns of a large session fit', async () => {
     await transcript('p/s', { body: jsonl(turns([{}, {}])), padBytes: 6 * MB })
     await run()
-    expect(logged()).toContain('health not checked')
+    expect(logged()).toContain('health only partly checked')
   })
 
   it('drops identical warnings', async () => {

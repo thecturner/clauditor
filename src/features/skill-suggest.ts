@@ -29,7 +29,7 @@ const MIN_SESSIONS = 3
 const MIN_SEQUENCE_LENGTH = 2
 const MAX_SEQUENCE_LENGTH = 8
 // Subsequences multiply memory per step, so only the latest steps of a session count
-const MAX_STEPS_PER_SESSION = 2000
+const MAX_STEPS_PER_SESSION = 1000
 const MAX_DESCRIPTION_LENGTH = 100
 const MAX_NAME_LENGTH = 40
 const MAX_PATTERNS = 5

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { HookDecision } from '../types.js'
-import { parseJsonlTail, hasCompactBoundaryBefore, extractTurns, extractModel } from '../daemon/parser.js'
+import { parseJsonlTail, hasResumeMarkerBefore, extractTurns, extractModel } from '../daemon/parser.js'
 import { listRecentTranscripts, newestPerProject, reportReadError, selectWithinBudget, type Transcript } from '../daemon/recent-transcripts.js'
 import { detectCacheDegradation } from '../features/cache-health.js'
 import { hasResumeBoundary, detectResumeAnomaly } from '../features/resume-detector.js'
@@ -216,7 +216,9 @@ async function buildSessionStartContext(
           const subagentSuggestions = generateSubagentSkillSuggestions(subagentSummary.signals)
           suggestions.push(...subagentSuggestions)
         }
-      } catch {}
+      } catch (err) {
+        reportReadError(err, 'subagent data')
+      }
     }
 
     if (suggestions.length > 0) {
@@ -256,14 +258,15 @@ async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]>
 
   for (const file of recent) {
     try {
-      const records = await parseJsonlTail(file.path, HEALTH_TAIL_BYTES)
+      const { records, unreadBytes } = await parseJsonlTail(file.path, HEALTH_TAIL_BYTES)
       const turns = extractTurns(records)
-      if (turns.length < 3) {
-        if (file.size > HEALTH_TAIL_BYTES) {
-          process.stderr.write(`clauditor: health not checked, records too large: ${file.path}\n`)
-        }
-        continue
+      // The checks need up to 4 replies
+      if (unreadBytes > 0 && turns.length < 4) {
+        process.stderr.write(
+          `clauditor: health only partly checked, ${turns.length} replies in the part read: ${file.path}\n`
+        )
       }
+      if (turns.length < 3) continue
 
       const cacheHealth = detectCacheDegradation(turns)
       if (cacheHealth.degradationDetected) {
@@ -279,8 +282,7 @@ async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]>
       const isResumed =
         anomaly.detected &&
         (hasResumeBoundary(records) ||
-          (file.size > HEALTH_TAIL_BYTES &&
-            (await hasCompactBoundaryBefore(file.path, file.size - HEALTH_TAIL_BYTES))))
+          (unreadBytes > 0 && (await hasResumeMarkerBefore(file.path, unreadBytes))))
       if (isResumed) {
         issues.push(
           `A recent resumed session had anomalies (${anomaly.outputTokenSpike ? 'token explosion' : 'cache invalidation'}). ` +
