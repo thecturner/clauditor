@@ -139,8 +139,8 @@ export async function hasResumeMarkerBefore(filePath: string, end: number): Prom
   let parts: Buffer[] = []
   let length = 0
 
+  // A line over the cap is kept only in part, so it does not parse
   const isMarker = () => {
-    if (length > MAX_MARKER_BYTES) return false
     const line = Buffer.concat(parts)
     // Parse only the lines that can be a marker
     if (!line.includes('"summary"') && !line.includes('"compact_boundary"')) return false

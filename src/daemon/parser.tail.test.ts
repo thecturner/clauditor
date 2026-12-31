@@ -170,6 +170,22 @@ describe('limits', () => {
     expect(await hasResumeMarkerBefore(path, long.length + 1 + Buffer.byteLength(summary) + 1)).toBe(true)
   })
 
+  it('finds a marker on a last line that has no newline', async () => {
+    await writeFile(path, summary)
+    expect(await hasResumeMarkerBefore(path, Buffer.byteLength(summary))).toBe(true)
+  })
+
+  it('hashes a result once however many calls share its id', () => {
+    const block = { type: 'tool_use', id: 'same', name: 'Read', input: {} }
+    const records = [
+      { type: 'assistant', message: { content: Array(4000).fill(block), usage: {} } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'same', content: 'x'.repeat(4_000_000) }] } },
+    ]
+    const started = Date.now()
+    extractTurns(records as unknown as SessionRecord[])
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
   it('refuses a file too large to read in one piece', async () => {
     await writeFile(path, '')
     await truncate(path, 513 * 1024 * 1024)

@@ -224,15 +224,26 @@ function readMeta(metaPath: string) {
 
 /**
  * A session's subagent folder. The working directory may have moved below the one
- * the session started in, so parents are tried too. Other directories never are.
+ * the session started in, so parents are tried too, but never beyond the git
+ * repository: what is found is sent to the current repository's hub.
  */
 function findSessionSubagents(cwd: string, sessionId: string): string | null {
-  for (let dir = cwd; ; dir = dirname(dir)) {
+  for (const dir of directoriesUpToRepoRoot(cwd)) {
     const projectDir = findProjectDir(dir)
     const subagentsDir = projectDir && resolve(projectDir, sessionId, 'subagents')
     if (subagentsDir && existsSync(subagentsDir)) return subagentsDir
-    if (dirname(dir) === dir) return null
   }
+  return null
+}
+
+/** `cwd` and its parents up to the repository root. Outside a repository, only `cwd`. */
+function directoriesUpToRepoRoot(cwd: string): string[] {
+  const dirs = [cwd]
+  for (let dir = cwd; !existsSync(resolve(dir, '.git')); dir = dirname(dir)) {
+    if (dirname(dir) === dir) return [cwd]
+    dirs.push(dirname(dir))
+  }
+  return dirs
 }
 
 /** The directory Claude Code uses for exactly this working directory. */

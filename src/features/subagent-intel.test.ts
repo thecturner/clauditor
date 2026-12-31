@@ -206,8 +206,41 @@ describe('scanSubagents', () => {
     }
   })
 
-  it('finds a session from a directory below the one it started in', () => {
-    expect(scanSessionSubagents(`${TEST_CWD}/packages/api`, SESSION)).toHaveLength(2)
+  describe('from below the directory the session started in', () => {
+    // A real directory tree, so that repository roots can exist
+    let base: string
+    beforeEach(() => {
+      base = mkdtempSync(resolve(tmpdir(), 'clauditor-repo-'))
+      mkdirSync(resolve(base, 'repo', 'packages', 'api'), { recursive: true })
+      mkdirSync(resolve(base, 'repo', '.git'))
+    })
+    afterEach(() => {
+      rmSync(base, { recursive: true, force: true })
+    })
+
+    const startedIn = (dir: string) => {
+      const name = dir.replace(/[^a-zA-Z0-9]/g, '-')
+      const folder = resolve(home, '.claude', 'projects', name, SESSION, 'subagents')
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(resolve(folder, 'agent-r.meta.json'), JSON.stringify({ description: 'Check logs' }))
+    }
+
+    it('finds a session started at the repository root', () => {
+      startedIn(resolve(base, 'repo'))
+      expect(scanSessionSubagents(resolve(base, 'repo', 'packages', 'api'), SESSION)).toHaveLength(1)
+    })
+
+    it('does not reach past the repository into a parent directory', () => {
+      startedIn(base)
+      expect(scanSessionSubagents(resolve(base, 'repo'), SESSION)).toEqual([])
+      expect(scanSessionSubagents(resolve(base, 'repo', 'packages', 'api'), SESSION)).toEqual([])
+    })
+
+    it('looks at no parent outside a repository', () => {
+      startedIn(base)
+      mkdirSync(resolve(base, 'plain'))
+      expect(scanSessionSubagents(resolve(base, 'plain'), SESSION)).toEqual([])
+    })
   })
 
   it('takes a 200 character name only as it is', () => {
