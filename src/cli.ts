@@ -1586,7 +1586,7 @@ program
     } else {
       console.log(formatSkillSuggestions(suggestions))
       console.log('  To enable automatic suggestions, run: clauditor install')
-      console.log('  Claude will offer to create these skills at session start.')
+      console.log('  Claude will offer to create skills found in recent sessions at session start.')
     }
     console.log('')
   })

@@ -1,12 +1,21 @@
 import { resolve } from 'node:path'
 import { homedir } from 'node:os'
-import { readdir, stat } from 'node:fs/promises'
 import type { HookDecision } from '../types.js'
-import { parseJsonlFile, extractTurns, extractModel } from '../daemon/parser.js'
+import { parseJsonlTail, hasResumeMarkerBefore, extractTurns, extractModel } from '../daemon/parser.js'
+import { listRecentTranscripts, newestPerProject, reportReadError, selectWithinBudget, type Transcript } from '../daemon/recent-transcripts.js'
 import { detectCacheDegradation } from '../features/cache-health.js'
 import { hasResumeBoundary, detectResumeAnomaly } from '../features/resume-detector.js'
 import { logActivity } from '../features/activity-log.js'
 import { readStdin, outputDecision, pruneStaleStateFiles } from './shared.js'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+// The hook runs before every session, so it reads a bounded slice of history:
+// the end of the newest sessions for health, whole recent sessions for workflows
+const WORKFLOW_MAX_AGE_MS = 7 * DAY_MS
+const WORKFLOW_LIMITS = { maxFiles: 50, maxBytes: 100 * 1024 * 1024 }
+const HEALTH_LIMITS = { perProject: 5, total: 20 }
+const HEALTH_TAIL_BYTES = 5 * 1024 * 1024
 
 /**
  * SessionStart hook handler.
@@ -45,7 +54,8 @@ async function buildSessionStartContext(
   try {
     // Find recent sessions for this project
     const projectsDir = resolve(homedir(), '.claude/projects')
-    const recentIssues = await checkRecentSessions(projectsDir)
+    const transcripts = await listRecentTranscripts(projectsDir, WORKFLOW_MAX_AGE_MS)
+    const recentIssues = await checkRecentSessions(transcripts)
 
     if (recentIssues.length > 0) {
       parts.push(
@@ -184,7 +194,14 @@ async function buildSessionStartContext(
 
     const store = new SessionStore()
     const watcher = new SessionWatcher(store, { projectsDir })
-    await watcher.scanAll()
+    const selected = selectWithinBudget(transcripts, WORKFLOW_LIMITS)
+    if (selected.length < transcripts.length) {
+      process.stderr.write(
+        `clauditor: workflow suggestions selected ${selected.length} of ${transcripts.length} recent sessions ` +
+        `(limit ${WORKFLOW_LIMITS.maxFiles} sessions, ${WORKFLOW_LIMITS.maxBytes / 1024 / 1024} MB)\n`
+      )
+    }
+    await watcher.scanFiles(selected.map((t) => t.path))
 
     const sessions = store.getAll()
     const patterns = detectWorkflowPatterns(sessions)
@@ -194,12 +211,14 @@ async function buildSessionStartContext(
     if (cwd) {
       try {
         const { scanSubagents } = await import('../features/subagent-intel.js')
-        const subagentSummary = scanSubagents(cwd)
+        const subagentSummary = scanSubagents(cwd, { metaOnly: true })
         if (subagentSummary.total > 0) {
           const subagentSuggestions = generateSubagentSkillSuggestions(subagentSummary.signals)
           suggestions.push(...subagentSuggestions)
         }
-      } catch {}
+      } catch (err) {
+        reportReadError(err, 'subagent data')
+      }
     }
 
     if (suggestions.length > 0) {
@@ -225,73 +244,54 @@ async function buildSessionStartContext(
 /**
  * Scan recent sessions for health issues worth warning about.
  */
-async function checkRecentSessions(projectsDir: string): Promise<string[]> {
+async function checkRecentSessions(transcripts: Transcript[]): Promise<string[]> {
   const issues: string[] = []
-  const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000
+  const oneDayAgo = Date.now() - DAY_MS
+  const pastDay = transcripts.filter((t) => t.mtimeMs > oneDayAgo)
+  const recent = newestPerProject(pastDay, HEALTH_LIMITS)
+  if (recent.length < pastDay.length) {
+    process.stderr.write(
+      `clauditor: health checked ${recent.length} of ${pastDay.length} sessions from the past day ` +
+      `(limit ${HEALTH_LIMITS.perProject} per project, ${HEALTH_LIMITS.total} in total)\n`
+    )
+  }
 
-  try {
-    const projectDirs = await readdir(projectsDir, { withFileTypes: true })
-
-    for (const dir of projectDirs) {
-      if (!dir.isDirectory()) continue
-      const projectPath = resolve(projectsDir, dir.name)
-
-      try {
-        const files = await readdir(projectPath)
-        const jsonlFiles = files.filter((f) => f.endsWith('.jsonl'))
-
-        // Only check the 5 most recent files to keep startup fast
-        const fileStats = await Promise.all(
-          jsonlFiles.slice(0, 10).map(async (f) => {
-            const fullPath = resolve(projectPath, f)
-            try {
-              const s = await stat(fullPath)
-              return { path: fullPath, mtime: s.mtimeMs }
-            } catch {
-              return null
-            }
-          })
+  for (const file of recent) {
+    try {
+      const { records, unreadBytes } = await parseJsonlTail(file.path, HEALTH_TAIL_BYTES)
+      const turns = extractTurns(records)
+      // The checks need up to 4 replies
+      if (unreadBytes > 0 && turns.length < 4) {
+        process.stderr.write(
+          `clauditor: health only partly checked, ${turns.length} replies in the part read: ${file.path}\n`
         )
-
-        const recent = fileStats
-          .filter((f): f is NonNullable<typeof f> => f !== null && f.mtime > oneDayAgo)
-          .sort((a, b) => b.mtime - a.mtime)
-          .slice(0, 5)
-
-        for (const file of recent) {
-          try {
-            const records = await parseJsonlFile(file.path)
-            const turns = extractTurns(records)
-            if (turns.length < 3) continue
-
-            const cacheHealth = detectCacheDegradation(turns)
-            if (cacheHealth.degradationDetected) {
-              issues.push(
-                `A recent session had broken cache (${(cacheHealth.lastCacheRatio * 100).toFixed(0)}% hit ratio). ` +
-                `If resuming it, expect slow responses and high quota usage.`
-              )
-            }
-
-            const isResumed = hasResumeBoundary(records)
-            if (isResumed) {
-              const anomaly = detectResumeAnomaly(turns, true)
-              if (anomaly.detected) {
-                issues.push(
-                  `A recent resumed session had anomalies (${anomaly.outputTokenSpike ? 'token explosion' : 'cache invalidation'}). ` +
-                  `Starting fresh is safer than resuming.`
-                )
-              }
-            }
-          } catch {
-            continue
-          }
-        }
-      } catch {
-        continue
       }
+      if (turns.length < 3) continue
+
+      const cacheHealth = detectCacheDegradation(turns)
+      if (cacheHealth.degradationDetected) {
+        issues.push(
+          `A recent session had broken cache (${(cacheHealth.lastCacheRatio * 100).toFixed(0)}% hit ratio). ` +
+          `If resuming it, expect slow responses and high quota usage.`
+        )
+      }
+
+      // Judge the turns first. A marker older than the tail is searched for only
+      // when there is something to report.
+      const anomaly = detectResumeAnomaly(turns, true)
+      const isResumed =
+        anomaly.detected &&
+        (hasResumeBoundary(records) ||
+          (unreadBytes > 0 && (await hasResumeMarkerBefore(file.path, unreadBytes))))
+      if (isResumed) {
+        issues.push(
+          `A recent resumed session had anomalies (${anomaly.outputTokenSpike ? 'token explosion' : 'cache invalidation'}). ` +
+          `Starting fresh is safer than resuming.`
+        )
+      }
+    } catch (err) {
+      reportReadError(err, file.path)
     }
-  } catch {
-    // Projects dir may not exist
   }
 
   // Deduplicate and limit

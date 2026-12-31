@@ -12,8 +12,9 @@
  * - Files touched by subagents
  */
 
-import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
-import { resolve, basename } from 'node:path'
+import { readdirSync, readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
+import { resolve, basename, dirname, sep } from 'node:path'
+import { reportReadError } from '../daemon/recent-transcripts.js'
 import { homedir } from 'node:os'
 
 export type SubagentCategory = 'fix' | 'query' | 'research' | 'find' | 'check' | 'create' | 'other'
@@ -38,9 +39,10 @@ export interface SubagentSummary {
 
 /**
  * Scan all subagents for a project directory.
- * Reads only .meta.json files (fast, zero LLM cost).
+ * With `metaOnly`, transcripts are not opened, so `filesTouched` and
+ * `turnCount` are empty.
  */
-export function scanSubagents(cwd: string): SubagentSummary {
+export function scanSubagents(cwd: string, { metaOnly = false } = {}): SubagentSummary {
   const projectDir = findProjectDir(cwd)
   if (!projectDir) return emptySummary()
 
@@ -65,9 +67,9 @@ export function scanSubagents(cwd: string): SubagentSummary {
         const metaFiles = files.filter(f => f.endsWith('.meta.json'))
 
         for (const metaFile of metaFiles) {
+          const metaPath = resolve(subagentsDir, metaFile)
           try {
-            const metaPath = resolve(subagentsDir, metaFile)
-            const meta = JSON.parse(readFileSync(metaPath, 'utf-8'))
+            const meta = readMeta(metaPath)
             const mtime = statSync(metaPath).mtimeMs
 
             if (!meta.description) continue
@@ -78,7 +80,9 @@ export function scanSubagents(cwd: string): SubagentSummary {
             // Lightweight file extraction from transcript
             const jsonlFile = metaFile.replace('.meta.json', '.jsonl')
             const jsonlPath = resolve(subagentsDir, jsonlFile)
-            const { files: filesTouched, turnCount } = extractTranscriptMeta(jsonlPath)
+            const { files: filesTouched, turnCount } = metaOnly
+              ? { files: [], turnCount: 0 }
+              : extractTranscriptMeta(jsonlPath)
 
             signals.push({
               sessionId,
@@ -90,8 +94,8 @@ export function scanSubagents(cwd: string): SubagentSummary {
               turnCount,
               timestamp: mtime,
             })
-          } catch {
-            // Skip unreadable meta files
+          } catch (err) {
+            reportReadError(err, metaPath)
           }
         }
       } catch {
@@ -110,11 +114,8 @@ export function scanSubagents(cwd: string): SubagentSummary {
  * Used by the stop hook to push signals for the current session.
  */
 export function scanSessionSubagents(cwd: string, sessionId: string): SubagentSignal[] {
-  const projectDir = findProjectDir(cwd)
-  if (!projectDir) return []
-
-  const subagentsDir = resolve(projectDir, sessionId, 'subagents')
-  if (!existsSync(subagentsDir)) return []
+  const subagentsDir = findSessionSubagents(cwd, sessionId)
+  if (!subagentsDir) return []
 
   const signals: SubagentSignal[] = []
 
@@ -123,9 +124,9 @@ export function scanSessionSubagents(cwd: string, sessionId: string): SubagentSi
     const metaFiles = files.filter(f => f.endsWith('.meta.json'))
 
     for (const metaFile of metaFiles) {
+      const metaPath = resolve(subagentsDir, metaFile)
       try {
-        const metaPath = resolve(subagentsDir, metaFile)
-        const meta = JSON.parse(readFileSync(metaPath, 'utf-8'))
+        const meta = readMeta(metaPath)
         const mtime = statSync(metaPath).mtimeMs
 
         if (!meta.description) continue
@@ -145,8 +146,8 @@ export function scanSessionSubagents(cwd: string, sessionId: string): SubagentSi
           turnCount,
           timestamp: mtime,
         })
-      } catch {
-        // Skip
+      } catch (err) {
+        reportReadError(err, metaPath)
       }
     }
   } catch {
@@ -213,24 +214,90 @@ export function detectPatterns(signals: SubagentSignal[]): Array<{
 
 // ─── Helpers ────────────────────────────────────────────────
 
-function findProjectDir(cwd: string): string | null {
-  const claudeProjectsDir = resolve(homedir(), '.claude', 'projects')
-  if (!existsSync(claudeProjectsDir)) return null
+const MAX_DIR_NAME = 200
 
-  try {
-    const dirs = readdirSync(claudeProjectsDir, { withFileTypes: true })
-      .filter(d => d.isDirectory())
+/** Parse a metadata file. A named pipe here would block the reader forever. */
+function readMeta(metaPath: string) {
+  if (!statSync(metaPath).isFile()) throw new Error('not a regular file')
+  return JSON.parse(readFileSync(metaPath, 'utf-8'))
+}
 
-    const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-')
-
-    for (const dir of dirs) {
-      if (dir.name.includes(encoded.slice(0, 30)) || encoded.includes(dir.name.slice(0, 30))) {
-        return resolve(claudeProjectsDir, dir.name)
-      }
-    }
-  } catch {}
-
+/**
+ * A session's subagent folder. The working directory may have moved below the one
+ * the session started in, so parents are tried too, but never beyond the git
+ * repository: what is found is sent to the current repository's hub.
+ */
+function findSessionSubagents(cwd: string, sessionId: string): string | null {
+  for (const dir of directoriesUpToRepoRoot(cwd)) {
+    const projectDir = findProjectDir(dir)
+    const subagentsDir = projectDir && resolve(projectDir, sessionId, 'subagents')
+    if (subagentsDir && existsSync(subagentsDir)) return subagentsDir
+  }
   return null
+}
+
+/**
+ * `cwd`, then its parents up to the repository root. A worktree kept inside its
+ * own main checkout goes on up to that checkout. Outside a repository, only `cwd`.
+ * Parents follow the real path, as git does, so a symlink cannot lead the search
+ * into a different repository.
+ */
+function directoriesUpToRepoRoot(cwd: string): string[] {
+  let dir = realPathOf(cwd)
+  const dirs = [cwd, dir]
+  while (!existsSync(resolve(dir, '.git'))) {
+    if (dirname(dir) === dir) return [cwd]
+    dir = dirname(dir)
+    dirs.push(dir)
+  }
+  const main = mainCheckoutAbove(dir)
+  while (main && dir !== main) {
+    dir = dirname(dir)
+    dirs.push(dir)
+  }
+  return [...new Set(dirs)]
+}
+
+function realPathOf(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+/** The main checkout of the worktree at `root`, if `root` lies inside it. */
+function mainCheckoutAbove(root: string): string | null {
+  let pointer: string
+  try {
+    pointer = readFileSync(resolve(root, '.git'), 'utf-8')
+  } catch {
+    return null // `.git` is a directory
+  }
+  const gitDir = resolve(root, /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1] ?? '')
+  const common = dirname(dirname(gitDir))
+  // Submodules point into `.git/modules`, and have a remote of their own
+  if (basename(dirname(gitDir)) !== 'worktrees' || basename(common) !== '.git') return null
+  const main = dirname(common)
+  return root.startsWith(main + sep) ? main : null
+}
+
+/** The directory Claude Code uses for exactly this working directory. */
+function findProjectDir(cwd: string): string | null {
+  const projectsDir = resolve(homedir(), '.claude', 'projects')
+  const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+  const projectDir = resolve(projectsDir, encoded)
+  if (existsSync(projectDir)) return projectDir
+  if (encoded.length <= MAX_DIR_NAME || !existsSync(projectsDir)) return null
+
+  // Very long names are cut short and given a hash suffix
+  const prefix = `${encoded.slice(0, MAX_DIR_NAME)}-`
+  const matches = readdirSync(projectsDir).filter((name) => name.startsWith(prefix))
+  // Two directories can share the whole prefix. Using neither is better than the wrong one.
+  if (matches.length > 1) {
+    process.stderr.write(`clauditor: subagent data skipped, ${matches.length} directories match ${cwd}\n`)
+  }
+  return matches.length === 1 ? resolve(projectsDir, matches[0]) : null
 }
 
 function isUUID(s: string): boolean {
@@ -245,6 +312,8 @@ function extractTranscriptMeta(jsonlPath: string): { files: string[]; turnCount:
   if (!existsSync(jsonlPath)) return { files: [], turnCount: 0 }
 
   try {
+    // A named pipe here would block the reader forever
+    if (!statSync(jsonlPath).isFile()) throw new Error('not a regular file')
     const content = readFileSync(jsonlPath, 'utf-8')
     const lines = content.split('\n').filter(l => l.trim())
     const files = new Set<string>()

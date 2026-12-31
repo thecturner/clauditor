@@ -58,3 +58,14 @@ describe('detectResumeAnomaly', () => {
     expect(result.resumeDetected).toBe(true)
   })
 })
+
+describe('spike threshold', () => {
+  const turn = (output_tokens: number) =>
+    makeTurn({ usage: { input_tokens: 1, output_tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
+
+  it('needs more than 10k tokens to call a turn a spike', () => {
+    const quiet = [turn(10), turn(10), turn(10)]
+    expect(detectResumeAnomaly([...quiet, turn(10_000)], true).outputTokenSpike).toBeNull()
+    expect(detectResumeAnomaly([...quiet, turn(10_001)], true).outputTokenSpike).toBe(10_001)
+  })
+})
