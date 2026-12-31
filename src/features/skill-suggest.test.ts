@@ -113,8 +113,8 @@ describe('long sessions', () => {
           session(label, ['early-one', 'early-two', ...Array.from({ length: filler }, (_, i) => `${label}${i}xxxxxxxx`)])
         )
       )
-    expect(run(998)).toHaveLength(1)
-    expect(run(1000)).toEqual([])
+    expect(run(998)).toHaveLength(1) // exactly 1000 steps
+    expect(run(999)).toEqual([])
   })
 
   it('keeps at most 5 patterns', () => {

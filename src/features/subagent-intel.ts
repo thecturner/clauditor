@@ -13,7 +13,7 @@
  */
 
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
-import { resolve, basename } from 'node:path'
+import { resolve, basename, dirname } from 'node:path'
 import { reportReadError } from '../daemon/recent-transcripts.js'
 import { homedir } from 'node:os'
 
@@ -114,11 +114,8 @@ export function scanSubagents(cwd: string, { metaOnly = false } = {}): SubagentS
  * Used by the stop hook to push signals for the current session.
  */
 export function scanSessionSubagents(cwd: string, sessionId: string): SubagentSignal[] {
-  const projectDir = findProjectDir(cwd)
-  if (!projectDir) return []
-
-  const subagentsDir = resolve(projectDir, sessionId, 'subagents')
-  if (!existsSync(subagentsDir)) return []
+  const subagentsDir = findSessionSubagents(cwd, sessionId)
+  if (!subagentsDir) return []
 
   const signals: SubagentSignal[] = []
 
@@ -223,6 +220,19 @@ const MAX_DIR_NAME = 200
 function readMeta(metaPath: string) {
   if (!statSync(metaPath).isFile()) throw new Error('not a regular file')
   return JSON.parse(readFileSync(metaPath, 'utf-8'))
+}
+
+/**
+ * A session's subagent folder. The working directory may have moved below the one
+ * the session started in, so parents are tried too. Other directories never are.
+ */
+function findSessionSubagents(cwd: string, sessionId: string): string | null {
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    const projectDir = findProjectDir(dir)
+    const subagentsDir = projectDir && resolve(projectDir, sessionId, 'subagents')
+    if (subagentsDir && existsSync(subagentsDir)) return subagentsDir
+    if (dirname(dir) === dir) return null
+  }
 }
 
 /** The directory Claude Code uses for exactly this working directory. */

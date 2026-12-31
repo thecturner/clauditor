@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { listRecentTranscripts, newestPerProject, selectWithinBudget, type Transcript } from './recent-transcripts.js'
@@ -55,6 +55,17 @@ describe('listRecentTranscripts', () => {
     await mkdir(join(dir, 'a'), { recursive: true })
     execFileSync('mkfifo', [join(dir, 'a', 'pipe.jsonl')])
     expect(await list()).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('passes over a link that points nowhere', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clauditor-dangling-'))
+    await writeFile(join(dir, 'real.jsonl'), '')
+    await symlink(join(dir, 'gone'), join(dir, 'broken.jsonl'))
+    try {
+      expect(await listRecentTranscripts(dir, HOUR)).toHaveLength(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('is silent for a missing directory and reports other errors', async () => {

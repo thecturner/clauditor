@@ -106,11 +106,26 @@ describe('SessionWatcher', () => {
     execFileSync('mkfifo', [pipe])
     const writer = spawn('sh', ['-c', 'sleep 2; printf %s "$1" > "$0"', pipe, assistantLine(1)])
     const store = new SessionStore()
+    const started = Date.now()
     try {
       await new SessionWatcher(store, { projectsDir }).scanAll()
+      expect(Date.now() - started).toBeLessThan(1500) // it did not wait for the writer
       expect(store.getAll()).toHaveLength(1)
     } finally {
       writer.kill()
+    }
+  })
+
+  it('reads a rewritten, shorter transcript again', async () => {
+    const store = new SessionStore()
+    const watcher = new SessionWatcher(store, { projectsDir })
+    await watcher.start()
+    try {
+      writeFileSync(filePath, assistantLine(5))
+      await (watcher as any).processFileIncremental(filePath)
+      expect(store.getAll()[0].turns).toHaveLength(1)
+    } finally {
+      await watcher.stop()
     }
   })
 

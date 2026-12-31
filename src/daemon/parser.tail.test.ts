@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { extractTurns, hasResumeMarkerBefore, parseJsonlTail } from './parser.js'
+import { extractTurns, hasResumeMarkerBefore, parseJsonlTail, readJsonlFrom } from './parser.js'
 import type { SessionRecord } from '../types.js'
 
 const line = (uuid: string) => JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: 'x' } })
@@ -140,5 +140,51 @@ describe('hasResumeMarkerBefore', () => {
   it('looks no further than the given byte', async () => {
     const marker = '{"type":"summary","summary":"s"}'
     expect(await found(`${line('b')}\n${marker}`, line('b').length + 1)).toBe(false)
+  })
+})
+
+describe('limits', () => {
+  let dir: string
+  let path: string
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'clauditor-limits-'))
+    path = join(dir, 's.jsonl')
+  })
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const summary = '{"type":"summary","summary":"a\u2028b\u2029c"}'
+
+  it('keeps a marker holding line separator characters whole', async () => {
+    const text = `${summary}\n`
+    await writeFile(path, text)
+    expect(await hasResumeMarkerBefore(path, Buffer.byteLength(text))).toBe(true)
+  })
+
+  it('passes over a line too long to hold, and still finds a later marker', async () => {
+    const long = `{"type":"summary","summary":"${'x'.repeat(17 * 1024 * 1024)}"}`
+    await writeFile(path, `${long}\n`)
+    expect(await hasResumeMarkerBefore(path, long.length + 1)).toBe(false)
+    await writeFile(path, `${long}\n${summary}\n`)
+    expect(await hasResumeMarkerBefore(path, long.length + 1 + Buffer.byteLength(summary) + 1)).toBe(true)
+  })
+
+  it('refuses a file too large to read in one piece', async () => {
+    await writeFile(path, '')
+    await truncate(path, 513 * 1024 * 1024)
+    await expect(readJsonlFrom(path, 0)).rejects.toThrow('too large to read')
+  })
+
+  it('counts a tail with no newline as unread', async () => {
+    await writeFile(path, 'x'.repeat(100))
+    expect((await parseJsonlTail(path, 10)).unreadBytes).toBe(100)
+  })
+
+  it('gives a call with no result an empty output hash', () => {
+    const records = [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: '1', name: 'Read', input: {} }], usage: {} } },
+    ]
+    expect(extractTurns(records as unknown as SessionRecord[])[0].toolCalls[0].outputHash).toBe('')
   })
 })

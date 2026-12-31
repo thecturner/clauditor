@@ -71,7 +71,9 @@ export function newestPerProject(
 /** A missing path is normal. Anything else is reported, and the caller carries on. */
 export function reportReadError(err: unknown, path: string): void {
   const { code, message } = err as NodeJS.ErrnoException
-  if (code !== 'ENOENT') process.stderr.write(`clauditor: skipped history at ${path}: ${message}\n`)
+  // A parse error message quotes the file, which may hold anything
+  const reason = err instanceof SyntaxError ? 'not valid JSON' : message
+  if (code !== 'ENOENT') process.stderr.write(`clauditor: skipped history at ${path}: ${reason}\n`)
 }
 
 function ignoreMissing<T>(path: string, fallback: T) {

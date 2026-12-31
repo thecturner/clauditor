@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawn } from 'node:child_process'
@@ -186,6 +186,44 @@ describe('scanSubagents', () => {
     })
   })
 
+  const stderrOf = (run: () => void) => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      run()
+      return stderr.mock.calls.map((call) => String(call[0])).join('')
+    } finally {
+      stderr.mockRestore()
+    }
+  }
+
+  it('reports a bad metadata file without quoting it', () => {
+    const file = resolve(PROJECT_DIR, SESSION, 'subagents', 'agent-bad.meta.json')
+    writeFileSync(file, 'password=synthetic')
+    for (const run of [() => scanSubagents(TEST_CWD), () => scanSessionSubagents(TEST_CWD, SESSION)]) {
+      const logged = stderrOf(run)
+      expect(logged).toContain(`skipped history at ${file}: not valid JSON`)
+      expect(logged).not.toContain('password')
+    }
+  })
+
+  it('finds a session from a directory below the one it started in', () => {
+    expect(scanSessionSubagents(`${TEST_CWD}/packages/api`, SESSION)).toHaveLength(2)
+  })
+
+  it('takes a 200 character name only as it is', () => {
+    const cwd = `/${'a'.repeat(199)}`
+    const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+    const dir = resolve(home, '.claude', 'projects', `${encoded}-x`, SESSION, 'subagents')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(resolve(dir, 'agent-c.meta.json'), JSON.stringify({ description: 'Check logs' }))
+    expect(scanSubagents(cwd).total).toBe(0)
+  })
+
+  it('finds nothing for a long name when there is no history at all', () => {
+    rmSync(resolve(home, '.claude'), { recursive: true, force: true })
+    expect(scanSubagents(`/tmp/${'deep'.repeat(60)}`).total).toBe(0)
+  })
+
   it('uses neither directory when two share a long name prefix', () => {
     const cwd = `/tmp/${'deep'.repeat(60)}`
     const prefix = cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)
@@ -194,7 +232,7 @@ describe('scanSubagents', () => {
       mkdirSync(dir, { recursive: true })
       writeFileSync(resolve(dir, 'agent-c.meta.json'), JSON.stringify({ description: 'Check logs' }))
     }
-    expect(scanSubagents(cwd).total).toBe(0)
+    expect(stderrOf(() => expect(scanSubagents(cwd).total).toBe(0))).toContain('2 directories match')
   })
 
   it.each(['x-other', '-'])('does not take a long directory that only partly matches (%s)', (tail) => {

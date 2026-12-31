@@ -2,7 +2,6 @@ import { hasResumeBoundary } from '../features/resume-detector.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, open } from 'node:fs/promises'
-import { createInterface } from 'node:readline'
 import type {
   SessionRecord,
   UserRecord,
@@ -68,6 +67,10 @@ export async function parseJsonlFile(filePath: string): Promise<SessionRecord[]>
   return records
 }
 
+const MAX_READ_BYTES = 512 * 1024 * 1024
+/** A marker record is small. Longer lines are passed over rather than held. */
+const MAX_MARKER_BYTES = 16 * 1024 * 1024
+
 /**
  * Parse everything from byte `offset`, and report how far the records go. A half
  * written last line is left for the next read.
@@ -79,6 +82,8 @@ export async function readJsonlFrom(
   const handle = await open(filePath, 'r')
   try {
     const { size } = await handle.stat()
+    // Past this the text cannot be held in one string, and past 2 GB the read aborts the process
+    if (size - offset > MAX_READ_BYTES) throw new Error('too large to read')
     const buffer = Buffer.alloc(Math.max(0, size - offset))
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
     const data = buffer.subarray(0, bytesRead)
@@ -127,21 +132,38 @@ export async function parseJsonlTail(
 
 /**
  * Whether a resume marker is recorded in the first `end` bytes. Reads one line at
- * a time, so memory does not grow with the file.
+ * a time, so memory does not grow with the file. Lines end at a newline byte only:
+ * JSON may hold other line separators inside a string.
  */
 export async function hasResumeMarkerBefore(filePath: string, end: number): Promise<boolean> {
-  const input = createReadStream(filePath, { end: end - 1 })
-  try {
-    for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-      // Parse only the lines that can be a marker
-      if (!line.includes('"summary"') && !line.includes('"compact_boundary"')) continue
-      const record = parseJsonlLine(line)
-      if (record && hasResumeBoundary([record])) return true
-    }
-    return false
-  } finally {
-    input.destroy()
+  let parts: Buffer[] = []
+  let length = 0
+
+  const isMarker = () => {
+    if (length > MAX_MARKER_BYTES) return false
+    const line = Buffer.concat(parts)
+    // Parse only the lines that can be a marker
+    if (!line.includes('"summary"') && !line.includes('"compact_boundary"')) return false
+    const record = parseJsonlLine(line.toString('utf-8'))
+    return record !== null && hasResumeBoundary([record])
   }
+  const keep = (part: Buffer) => {
+    length += part.length
+    if (length <= MAX_MARKER_BYTES) parts.push(part)
+  }
+
+  for await (const chunk of createReadStream(filePath, { end: end - 1 }) as AsyncIterable<Buffer>) {
+    let from = 0
+    for (let newline = chunk.indexOf(10); newline !== -1; newline = chunk.indexOf(10, from)) {
+      keep(chunk.subarray(from, newline))
+      if (isMarker()) return true
+      parts = []
+      length = 0
+      from = newline + 1
+    }
+    keep(chunk.subarray(from))
+  }
+  return isMarker()
 }
 
 /**
@@ -228,6 +250,8 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
   // Identical calls share one output hash: the last one that has a result wins.
   // Built in one pass, so the cost stays linear in the number of calls.
   const outputHashes = new Map<string, string>()
+  // Each result is hashed once, however many calls share its id
+  const resultHashes = new Map<string, string>()
   for (const record of records) {
     if (record.type !== 'assistant') continue
     const content = (record as AssistantRecord).message?.content
@@ -235,7 +259,10 @@ export function extractTurns(records: SessionRecord[]): TurnMetrics[] {
     for (const block of content) {
       if (block?.type !== 'tool_use' || !block.id) continue
       const result = toolResultMap.get(block.id)
-      if (result) outputHashes.set(`${block.name}:${hashValue(block.input)}`, hashValue(result))
+      if (!result) continue
+      const resultHash = resultHashes.get(block.id) ?? hashValue(result)
+      resultHashes.set(block.id, resultHash)
+      outputHashes.set(`${block.name}:${hashValue(block.input)}`, resultHash)
     }
   }
 

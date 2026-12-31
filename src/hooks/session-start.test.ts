@@ -204,6 +204,47 @@ describe('session-start hook', () => {
     expect(logged()).toContain('health only partly checked, 3 replies')
   })
 
+  it('says nothing about a resumed session with no anomaly', async () => {
+    await transcript('p/s', { body: jsonl([summary]) + quiet() })
+    expect((await run()).context).toBe('')
+  })
+
+  it('warns at 23 hours and not at 25', async () => {
+    await transcript('p/s', { body: brokenCache(), ageMs: 25 * HOUR })
+    await transcript('q/s', { body: jsonl([summary]) + spiked(), ageMs: 23 * HOUR })
+    const { context } = await run()
+    expect(context).toContain('token explosion')
+    expect(context).not.toContain('broken cache')
+  })
+
+  it('takes suggestions from 6.95 days back and not from 7.05', async () => {
+    const inside = await transcript('p/inside', { ageMs: 6.95 * DAY })
+    await transcript('p/outside', { ageMs: 7.05 * DAY })
+    expect((await run()).scanned).toEqual([inside])
+  })
+
+  it('lists at most 3 warnings', async () => {
+    for (const [i, created] of [3000, 4000, 9000, 2000].entries()) {
+      await transcript(`p${i}/s`, { body: jsonl(turns([1000, 2000, 3000, created].map((c) => ({ created: c })))) })
+    }
+    expect((await run()).context.match(/broken cache/g)).toHaveLength(3)
+  })
+
+  it('logs nothing for a large session with 4 replies in the part read', async () => {
+    await transcript('p/s', { body: jsonl(turns([{}, {}, {}, {}])), padBytes: 6 * MB })
+    await run()
+    expect(logged()).not.toContain('partly checked')
+  })
+
+  it('reports a failure to read subagent data', async () => {
+    cwd = '/work/repo'
+    reads.subagents.mockImplementationOnce(() => {
+      throw new Error('boom')
+    })
+    await run()
+    expect(logged()).toContain('skipped history at subagent data: boom')
+  })
+
   it('says how many sessions the health limits left out', async () => {
     for (let i = 0; i < 8; i++) await transcript(`p/s${i}`)
     await run()
